@@ -23,25 +23,22 @@ jobs:
         working-directory: automation
     env:
       CI: 'true'
-      # Non-secret settings live in repository variables; credentials in repository secrets.
-      BASE_URL: ${{ vars.BASE_URL || 'https://barakahfoundationusa.com' }}
-      ADMIN_USER: ${{ secrets.ADMIN_USER }}
-      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
-      QA_ADMIN_USER: ${{ secrets.QA_ADMIN_USER }}
-      QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
-      ORG_EMAIL: ${{ secrets.ORG_EMAIL }}
-      ORG_PASSWORD: ${{ secrets.ORG_PASSWORD }}
-      ORG_LEGAL_NAME: ${{ vars.ORG_LEGAL_NAME || 'QA Test Organization' }}
-      ORG_B_EMAIL: ${{ secrets.ORG_B_EMAIL }}
-      ORG_B_PASSWORD: ${{ secrets.ORG_B_PASSWORD }}
-      ORG_B_LEGAL_NAME: ${{ vars.ORG_B_LEGAL_NAME || 'QA Test Organization B' }}
-      QA_ROLE_PASSWORD: ${{ secrets.QA_ROLE_PASSWORD }}
-      CARD_NUMBER: ${{ secrets.CARD_NUMBER }}
-      CARD_EXPIRY: ${{ secrets.CARD_EXPIRY }}
-      CARD_CVV: ${{ secrets.CARD_CVV }}
-      CARD_NAME: ${{ secrets.CARD_NAME }}
     steps:
       - uses: actions/checkout@v4
+
+      # Every repository secret mirrors a key in the local .env (KEY:value). Rebuild that file here so
+      # new keys need no workflow change. Values stay masked in logs; the file is deleted at the end.
+      - name: Write .env from repository secrets
+        working-directory: .
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          node -e '
+            const s = JSON.parse(process.env.SECRETS_JSON);
+            const lines = Object.entries(s).filter(([k]) => !/^(github_token|ACTIONS_)/i.test(k)).map(([k, v]) => `${k}:${v}`);
+            require("fs").writeFileSync(".env", lines.join("\n") + "\n", { mode: 0o600 });
+            console.log(`Wrote ${lines.length} keys to .env`);
+          '
 
       - uses: actions/setup-node@v4
         with:
@@ -83,3 +80,8 @@ jobs:
           name: qa-reports-${{ github.run_number }}
           path: automation/reports/
           retention-days: 30
+
+      - name: Remove .env and sessions
+        if: always()
+        working-directory: .
+        run: rm -f .env && rm -rf automation/.auth
