@@ -37,7 +37,7 @@ These create cost or records at volume, so run them once a week (or before a rel
 Donor cases (**TC-DP-03-017**, **TC-DP-14-005**, **TC-DP-02-009**) wait for SMTP and a verified QA donor.
 
 ## Setup (once)
-1. In Users & Roles, create a second QA admin with a read-only role (e.g. Board / Auditor). Add its credentials to `.env` as `QA_ADMIN2_USER` / `QA_ADMIN2_PASSWORD`.
+1. ~~Create a second QA admin~~ Done 2026-11-27: `QA_ADMIN2_USER` / `QA_ADMIN2_PASSWORD` in `.env` (= `qa_board`, Board / Auditor).
 2. For TC-AP-01-018: sign in as `QA_ADMIN_USER`, enrol MFA in `/admin/security`, and keep the setup key with the team's secrets, not in docs.
 
 ## Daily log
