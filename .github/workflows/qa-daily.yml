@@ -1,0 +1,85 @@
+name: QA daily regression
+
+# Runs the Playwright suite once a day (and on demand). Reports are uploaded as an artifact:
+# dashboard.html, test-report.xlsx, bug-report.html/.md, Playwright traces.
+on:
+  schedule:
+    - cron: '0 3 * * *' # 03:00 UTC daily (09:00 in Bangladesh, 22:00/23:00 US Eastern the day before)
+  workflow_dispatch:
+
+concurrency:
+  group: qa-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: automation
+    env:
+      CI: 'true'
+      # Non-secret settings live in repository variables; credentials in repository secrets.
+      BASE_URL: ${{ vars.BASE_URL || 'https://barakahfoundationusa.com' }}
+      ADMIN_USER: ${{ secrets.ADMIN_USER }}
+      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+      QA_ADMIN_USER: ${{ secrets.QA_ADMIN_USER }}
+      QA_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+      ORG_EMAIL: ${{ secrets.ORG_EMAIL }}
+      ORG_PASSWORD: ${{ secrets.ORG_PASSWORD }}
+      ORG_LEGAL_NAME: ${{ vars.ORG_LEGAL_NAME || 'QA Test Organization' }}
+      ORG_B_EMAIL: ${{ secrets.ORG_B_EMAIL }}
+      ORG_B_PASSWORD: ${{ secrets.ORG_B_PASSWORD }}
+      ORG_B_LEGAL_NAME: ${{ vars.ORG_B_LEGAL_NAME || 'QA Test Organization B' }}
+      QA_ROLE_PASSWORD: ${{ secrets.QA_ROLE_PASSWORD }}
+      CARD_NUMBER: ${{ secrets.CARD_NUMBER }}
+      CARD_EXPIRY: ${{ secrets.CARD_EXPIRY }}
+      CARD_CVV: ${{ secrets.CARD_CVV }}
+      CARD_NAME: ${{ secrets.CARD_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run suite
+        id: tests
+        run: npx playwright test
+
+      - name: Job summary
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs"); const p = "reports/latest.json";
+            if (!fs.existsSync(p)) { console.log("No report produced."); process.exit(0); }
+            const { runId } = JSON.parse(fs.readFileSync(p, "utf8"));
+            const d = JSON.parse(fs.readFileSync(`reports/${runId}/results.json`, "utf8"));
+            const t = d.totals;
+            const lines = [`## QA daily regression: ${runId}`, "",
+              `| Tests | Passed | Failed | Flaky | Skipped | Pass rate | Bugs |`, `|---|---|---|---|---|---|---|`,
+              `| ${t.total} | ${t.passed} | ${t.failed} | ${t.flaky} | ${t.skipped + t.notRun} | ${t.passRate}% | ${d.bugs.length} |`, ""];
+            for (const b of d.bugs) lines.push(`- **${b.bugId}** (${b.severity}, ${b.classification}): ${b.title.replace(/\|/g, "/")}`);
+            lines.push("", "Download the **qa-reports** artifact for dashboard.html, test-report.xlsx and bug-report.html.");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-reports-${{ github.run_number }}
+          path: automation/reports/
+          retention-days: 30

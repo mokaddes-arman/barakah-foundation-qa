@@ -1,0 +1,60 @@
+import { defineConfig, devices } from '@playwright/test';
+import path from 'path';
+import { env } from './src/config/env';
+import { ADMIN_STATE, ORG_STATE, REPORTS_DIR } from './src/config/paths';
+
+/**
+ * One run = one folder under reports/: dashboard.html, test-report.xlsx, bug-report.{md,html},
+ * results.json, evidence/ and the Playwright HTML report (traces).
+ * QA_RUN_ID is set once in the main process; workers inherit it through the environment.
+ */
+if (!process.env.QA_RUN_ID) {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  process.env.QA_RUN_ID = `run-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+const RUN_DIR = path.join(REPORTS_DIR, process.env.QA_RUN_ID);
+
+export default defineConfig({
+  testDir: './tests',
+  outputDir: path.join(RUN_DIR, 'artifacts'),
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
+  fullyParallel: true,
+  // Gentle on the shared staging site.
+  workers: process.env.CI ? 2 : 3,
+  retries: 1,
+  forbidOnly: !!process.env.CI,
+  reporter: [
+    ['list'],
+    ['html', { outputFolder: path.join(RUN_DIR, 'playwright-html'), open: 'never' }],
+    ['./reporters/qa-reporter.ts', { runDir: RUN_DIR }],
+  ],
+  use: {
+    baseURL: env.BASE_URL,
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    video: 'off',
+    actionTimeout: 15_000,
+    navigationTimeout: 30_000,
+    ...devices['Desktop Chrome'],
+  },
+  projects: [
+    { name: 'setup', testMatch: /auth\.setup\.ts/ },
+    { name: 'public', testDir: './tests/public' },
+    { name: 'api', testDir: './tests/api' },
+    { name: 'donor', testDir: './tests/donor' },
+    {
+      name: 'org',
+      testDir: './tests/org',
+      dependencies: ['setup'],
+      use: { storageState: ORG_STATE },
+    },
+    {
+      name: 'admin',
+      testDir: './tests/admin',
+      dependencies: ['setup'],
+      use: { storageState: ADMIN_STATE },
+    },
+  ],
+});
