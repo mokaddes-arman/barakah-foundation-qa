@@ -11,6 +11,8 @@
     "test:org": "playwright test --project=org",
     "test:admin": "playwright test --project=admin",
     "test:smoke": "playwright test --grep @P1",
+    "test:security": "node scripts/run-security.cjs",
+    "test:org-write": "node scripts/run-org-write.cjs",
     "report:open": "node scripts/open-latest.cjs",
     "typecheck": "tsc --noEmit"
   },

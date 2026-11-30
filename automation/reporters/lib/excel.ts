@@ -98,7 +98,7 @@ export async function writeExcel(data: ReportData, file: string) {
       tcId: x.tcId, portal: x.portal, module: `${x.moduleId} ${x.moduleName}`.trim(), feature: x.feature, title: x.title,
       priority: x.priority, type: x.type, status: x.status, dur: Math.round(x.durationMs / 100) / 10, retries: x.retries,
       kind: x.failureKind, summary: x.summary, error: x.error.slice(0, 3000), expected: x.expected, evidence: x.screenshot || '',
-      location: x.location, notes: [x.scope, x.skipReason].filter(Boolean).join(' · '),
+      location: x.location, notes: [x.scope, x.evidence && `Evidence: ${x.evidence}`, x.skipReason].filter(Boolean).join(' · '),
     });
     row.alignment = { vertical: 'top', wrapText: true };
     fill(row.getCell('status'), STATUS_FILL[x.status]);

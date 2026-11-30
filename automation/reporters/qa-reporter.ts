@@ -103,6 +103,9 @@ export default class QaReporter implements Reporter {
         screenshot, trace,
         preconditions: doc?.preconditions || '', steps: doc?.steps || '', expected: doc?.expected || '',
         scope: test.annotations.find(a => a.type === 'scope')?.description,
+        evidence: [...test.annotations, ...(last?.annotations || [])]
+          .filter(a => a.type === 'evidence' && a.description).map(a => scrub(a.description!))
+          .filter((v, i, all) => all.indexOf(v) === i).join(' · ') || undefined,
         skipReason: status === 'Skipped' ? skipNote || (last?.status === 'skipped' && setupErrors.length ? 'Blocked: authentication setup failed' : undefined) : undefined,
       });
     }
@@ -137,7 +140,7 @@ export default class QaReporter implements Reporter {
       preconditions: r.preconditions,
       steps: r.steps,
       expected: r.expected,
-      actual: r.error,
+      actual: r.evidence ? `${r.error}\n\nEvidence: ${r.evidence}` : r.error,
       screenshot: r.screenshot,
       trace: r.trace,
       location: r.location,

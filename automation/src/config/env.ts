@@ -36,6 +36,10 @@ export const env = {
   get ORG_PASSWORD() { return req('ORG_PASSWORD'); },
   get ORG_LEGAL_NAME() { return req('ORG_LEGAL_NAME'); },
   get DONOR_EMAIL() { return req('DONOR_EMAIL'); },
+  /** Seeded role users (scripts/seed-test-data.cjs) share one password. */
+  get QA_ROLE_PASSWORD() { return req('QA_ROLE_PASSWORD'); },
+  /** Any required key by name, e.g. env.get('QA_ROLE_BOARD_USER'). */
+  get(key: string): string { return req(key); },
 };
 
 /** Values that must never appear in reports (used by the reporter to scrub text). */

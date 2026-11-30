@@ -127,7 +127,26 @@ export class OrgChildrenPage extends OrgPortalPage {
     this.hideForm = page.getByRole('button', { name: /hide form/i });
     this.table = page.locator('main table').first();
   }
-  field(name: string): Locator { return this.page.locator(`main [name="${name}"]`); }
+  /** The "New profile submission" form. Returned profiles each render their own "Submit again for review" form. */
+  get newForm(): Locator { return this.page.locator('main form', { has: this.page.getByRole('button', { name: 'Submit for review', exact: true }) }); }
+  field(name: string): Locator { return this.newForm.locator(`[name="${name}"]`); }
+  get submitForReview(): Locator { return this.newForm.getByRole('button', { name: 'Submit for review', exact: true }); }
+  async showForm() { if (await this.openForm.isVisible()) await this.openForm.click(); }
+  /** Fills every required field with clearly labelled QA data (consent defaults to a small PDF). Nothing is submitted. */
+  async fillValid(files: { consent?: { name: string; mimeType: string; buffer: Buffer }; photo?: { name: string; mimeType: string; buffer: Buffer } }, story = 'QA TEST PROFILE - not a real child, automated validation probe.') {
+    await this.showForm();
+    await this.field('fullLegalName').fill('QA Probe Child (not a real person)');
+    await this.field('guardianInfo').fill('QA test data, not a real guardian');
+    await this.field('age').fill('9');
+    await this.field('city').fill('QA Test City');
+    await this.field('country').selectOption({ label: 'Bangladesh' });
+    await this.field('program').selectOption({ label: 'Education' });
+    await this.field('story').fill(story);
+    if (files.consent) await this.field('consent').setInputFiles(files.consent);
+    if (files.photo) await this.field('photo').setInputFiles(files.photo);
+  }
+  /** Rows in the org's own child list ("No child profiles submitted yet." when empty). */
+  rows(): Locator { return this.table.locator('tbody tr').filter({ hasText: /SUB-|SP-|\d/ }); }
 }
 
 export class OrgUpdatesPage extends OrgPortalPage { constructor(page: Page) { super(page, '/organization/updates'); } }

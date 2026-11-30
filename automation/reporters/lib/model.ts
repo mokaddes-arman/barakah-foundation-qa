@@ -39,6 +39,8 @@ export interface ResultRow {
   steps: string;
   expected: string;
   scope?: string;
+  /** Values a test recorded at runtime (thresholds, messages, timings) via annotations of type "evidence". */
+  evidence?: string;
   skipReason?: string;
 }
 

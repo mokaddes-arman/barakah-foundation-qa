@@ -18,6 +18,7 @@ const RUN_DIR = path.join(REPORTS_DIR, process.env.QA_RUN_ID);
 export default defineConfig({
   testDir: './tests',
   outputDir: path.join(RUN_DIR, 'artifacts'),
+  globalTeardown: './src/support/global-teardown.ts',
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,
@@ -56,5 +57,27 @@ export default defineConfig({
       dependencies: ['setup'],
       use: { storageState: ADMIN_STATE },
     },
+    // Record-creating org flows (registration + lifecycle, submissions, uploads, messages): weekly (owner decision
+    // 2026-11-30), opt-in with QA_ORG_WRITE=1 / `npm run test:org-write`. Ordered, one worker, no retries.
+    ...(process.env.QA_ORG_WRITE === '1' ? [{
+      name: 'org-write',
+      testDir: './tests/org-write',
+      dependencies: ['setup'],
+      timeout: 5 * 60_000,
+      retries: 0,
+      fullyParallel: false,
+      use: { storageState: ORG_STATE },
+    }] : []),
+    // Lockout / rate-limit checks lock QA accounts for ~15 min, so they run only on request
+    // (QA_SECURITY=1, `npm run test:security`) and never alongside the regression projects.
+    ...(process.env.QA_SECURITY === '1' ? [{
+      name: 'security',
+      testDir: './tests/security',
+      dependencies: ['setup'],
+      timeout: 5 * 60_000,
+      retries: 0,
+      fullyParallel: false, // file order; run with --workers=1 (scripts/run-security.cjs and CI do)
+      use: { storageState: ADMIN_STATE },
+    }] : []),
   ],
 });

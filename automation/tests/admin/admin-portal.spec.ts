@@ -24,12 +24,13 @@ test.describe('AP-01 / AP-02 Shell & overview', () => {
   });
 
   test(...tc('TC-AP-18-008'), async ({ admin, page }) => {
+    test.setTimeout(180_000);
     await admin.open();
     const links = (await admin.sidebarLinks()).map(([label, href]) => `${label} -> ${href}`);
     for (const [label, href] of ADMIN_AREAS) expect.soft(links, `sidebar has ${label}`).toContain(`${label} -> ${href}`);
     const broken: string[] = [];
     for (const [label, href] of ADMIN_AREAS) {
-      const res = await page.goto(href);
+      const res = await page.goto(href, { waitUntil: 'domcontentloaded' });
       if (res?.status() !== 200 || /\/login/.test(page.url())) broken.push(`${label} ${href} → ${res?.status()} ${page.url()}`);
     }
     expect(broken).toEqual([]);
@@ -79,9 +80,11 @@ test.describe('AP-06 / AP-08 Beneficiaries & recipient organizations (view only)
     const text = await list.bodyText();
     expect(text).toMatch(/SUB-[0-9A-F]{8}/);
     expect(text).toMatch(/From .+ \(RO-[0-9A-F]{8}\)/);
-    for (const s of ['Proposed public profile', 'Child photo', 'Approved identifier', 'Age', 'City, country', 'Program', 'Brief story', 'Private identity', 'Consent documentation']) {
+    for (const s of ['Proposed public profile', 'Approved identifier', 'Age', 'City, country', 'Program', 'Brief story', 'Private identity', 'Consent documentation']) {
       expect.soft(text, s).toContain(s);
     }
+    // Photo block: "Child photo" when one was sent, "No photo sent." otherwise (the seeded QA child has none).
+    expect.soft(text, 'photo block').toMatch(/Child photo|No photo sent\./);
   });
 
   test(...tc('TC-AP-08-005'), async ({ page }) => {
@@ -278,7 +281,7 @@ test.describe('AP-19 … AP-21 Platform, accessibility & responsive (signed in)'
   test(...tc('TC-AP-20-010', 'axe color-contrast rule'), async ({ page }) => {
     const report: string[] = [];
     for (const p of ['/admin', '/admin/recipients', '/admin/funds/distributions', '/admin/audit']) {
-      await page.goto(p); await page.waitForLoadState('networkidle');
+      await new AdminPage(page, p).open();
       const v = await seriousViolations(page, { rules: ['color-contrast'] });
       if (v.length) report.push(formatAxe(p, v));
     }

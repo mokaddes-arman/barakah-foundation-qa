@@ -167,7 +167,7 @@ function renderRows(){
     && (!q || (r.tcId + ' ' + r.title + ' ' + r.error + ' ' + r.moduleName).toLowerCase().includes(q)));
   $('count').textContent = rows.length + ' of ' + D.results.length + ' tests';
   $('rows').innerHTML = rows.map(r => '<tr><td>'+esc(r.tcId)+'</td><td>'+esc(r.title)
-    + (r.scope ? '<div class="muted">Scope: '+esc(r.scope)+'</div>' : '') + (r.skipReason ? '<div class="muted">'+esc(r.skipReason)+'</div>' : '')
+    + (r.scope ? '<div class="muted">Scope: '+esc(r.scope)+'</div>' : '') + (r.evidence ? '<div class="muted">Evidence: '+esc(r.evidence)+'</div>' : '') + (r.skipReason ? '<div class="muted">'+esc(r.skipReason)+'</div>' : '')
     + (r.error ? '<details><summary>'+esc(r.summary || 'Error')+'</summary><pre>'+esc(r.error.slice(0,3000))+'</pre>'+(r.screenshot ? '<a href="'+esc(r.screenshot)+'">Screenshot</a>' : '')+'</details>' : '')
     + '</td><td>'+esc(r.portal)+'</td><td>'+esc(r.priority)+'</td><td>'+esc(r.type)+'</td><td><span class="pill '+esc(r.status)+'">'+esc(r.status)+'</span>'+(r.retries ? '<div class="muted">'+r.retries+' retry</div>' : '')+'</td><td class="num">'+(r.durationMs/1000).toFixed(1)+'s</td></tr>').join('')
     || '<tr><td colspan="7" class="empty">No tests match.</td></tr>';
