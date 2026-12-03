@@ -61,7 +61,10 @@ export default defineConfig({
     // 2026-11-30), opt-in with QA_ORG_WRITE=1 / `npm run test:org-write`. Ordered, one worker, no retries.
     ...(process.env.QA_ORG_WRITE === '1' ? [{
       name: 'org-write',
-      testDir: './tests/org-write',
+      // Weekly record-creating flows: org portal (tests/org-write) + public site (tests/weekly: Checkout sessions,
+      // contact submissions, chat conversations that cost AI usage).
+      testDir: './tests',
+      testMatch: /[\\/](org-write|weekly)[\\/].*\.spec\.ts$/,
       dependencies: ['setup'],
       timeout: 5 * 60_000,
       retries: 0,

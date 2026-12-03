@@ -40,10 +40,12 @@ export const env = {
   get QA_ROLE_PASSWORD() { return req('QA_ROLE_PASSWORD'); },
   /** Any required key by name, e.g. env.get('QA_ROLE_BOARD_USER'). */
   get(key: string): string { return req(key); },
+  /** Optional key: undefined when absent (e.g. STRIPE_SECRET_KEY). */
+  opt(key: string): string | undefined { return process.env[key] || raw[key] || undefined; },
 };
 
 /** Values that must never appear in reports (used by the reporter to scrub text). */
 export function secretValues(): string[] {
-  const keys = new Set([...Object.keys(raw), ...Object.keys(process.env)].filter(k => /PASSWORD$|^CARD_(NUMBER|CVV)$/.test(k)));
+  const keys = new Set([...Object.keys(raw), ...Object.keys(process.env)].filter(k => /PASSWORD$|SECRET|_KEY$|TOKEN$|^CARD_(NUMBER|CVV)$/.test(k)));
   return [...keys].map(k => process.env[k] || raw[k]).filter((v): v is string => !!v && v.length >= 4);
 }

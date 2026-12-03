@@ -111,8 +111,16 @@ export class AdminPage extends BasePage {
 export class RecipientsPage extends AdminPage {
   constructor(page: Page) { super(page, '/admin/recipients'); }
   row(name: string): Locator { return this.main.locator('tr', { hasText: name }).first(); }
+  /** Detail link of the org row, or null. Closed orgs are hidden behind "Show closed organizations (N)". */
   async detailHrefFor(name: string): Promise<string | null> {
-    return this.row(name).locator('a[href^="/admin/recipients/"]').first().getAttribute('href');
+    const link = () => this.row(name).locator('a[href^="/admin/recipients/"]').first();
+    await this.main.locator('tr').first().waitFor({ timeout: 15_000 }).catch(() => undefined);
+    if (await link().count()) return link().getAttribute('href');
+    const toggle = this.main.getByRole('link', { name: /show closed organizations/i }).or(this.main.getByRole('button', { name: /show closed organizations/i })).first();
+    if (!(await toggle.count())) return null;
+    await toggle.click();
+    await this.page.waitForLoadState('load');
+    return link().waitFor({ timeout: 10_000 }).then(() => link().getAttribute('href'), () => null);
   }
 }
 
@@ -190,7 +198,127 @@ export class DonationsPage extends AdminPage {
     if (!(await d.evaluate(e => (e as HTMLDetailsElement).open))) await d.locator('summary').click();
     return d;
   }
+  /** One ledger row by its DN-… public ID (search), or null. */
+  async row(publicId: string): Promise<LedgerRow | null> {
+    await this.page.goto(`/admin/donations?q=${encodeURIComponent(publicId)}`);
+    await this.page.getByText(/Showing \d|No donations/).first().waitFor({ timeout: 30_000 });
+    return (await this.readRows()).find(r => r.id === publicId) ?? null;
+  }
+  /** Every ledger row (follows ?page=N, 25 per page). */
+  async allRows(maxPages = 40): Promise<LedgerRow[]> {
+    const out: LedgerRow[] = [];
+    for (let n = 1; n <= maxPages; n++) {
+      await this.page.goto(`/admin/donations?page=${n}`);
+      await this.page.getByText(/Showing \d|No donations/).first().waitFor({ timeout: 30_000 });
+      const rows = await this.readRows();
+      out.push(...rows);
+      const m = (await this.main.innerText()).match(/Page (\d+) of (\d+)/);
+      if (!rows.length || !m || Number(m[1]) >= Number(m[2])) break;
+    }
+    return out;
+  }
+  private async readRows(): Promise<LedgerRow[]> {
+    const cells = await this.main.locator('table').first().locator('tbody tr')
+      .evaluateAll(rs => rs.map(r => [...(r as HTMLTableRowElement).cells].map(c => (c.textContent ?? '').replace(/\s+/g, ' ').trim())));
+    // Columns: Donation ID | Donor | Gross | Fund | Zakat | Restricted | Sponsorship | Date | Payment status | Receipt | (View)
+    return cells.filter(c => /^DN-/.test(c[0] ?? '')).map(c => ({
+      id: c[0], donor: c[1], gross: c[2], fund: c[3], zakat: c[4], restricted: c[5], sponsorship: c[6], date: c[7], status: c[8], receipt: c[9],
+    }));
+  }
 }
+export interface LedgerRow {
+  id: string; donor: string; gross: string; fund: string; zakat: string; restricted: string;
+  sponsorship: string; date: string; status: string; receipt: string;
+}
+/** Donation detail page (/admin/donations/<uuid>), flattened to text plus the labelled values. */
+export interface DonationDetail {
+  href: string; text: string; status: string; gross: number; fund: string; frequency: string; email: string;
+  credited: number; fee: number; subsidy: number; receiptNumber: string; refunds: string; events: string;
+}
+export async function donationDetail(page: Page, publicId: string): Promise<DonationDetail | null> {
+  await page.goto(`/admin/donations?q=${encodeURIComponent(publicId)}`);
+  await page.getByText(/Showing \d|No matching donations|No donations/).first().waitFor({ timeout: 30_000 });
+  const href = await page.locator('main table tbody tr').filter({ hasText: publicId }).first()
+    .getByRole('link', { name: 'View' }).getAttribute('href').catch(() => null);
+  if (!href) return null;
+  await page.goto(href); await page.waitForLoadState('networkidle').catch(() => undefined);
+  await page.getByText('Gross amount').first().waitFor({ timeout: 30_000 }).catch(() => undefined);
+  const text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  const after = (label: string, re = '\\$[\\d,.]+') => text.match(new RegExp(`${label} (${re})`))?.[1] ?? '';
+  return {
+    href, text,
+    status: text.match(/· USD (\S+)/)?.[1] ?? '',
+    gross: money(after('Gross amount')), fund: after('Fund', '[^$]+?(?= [a-z_]+ Frequency| Frequency)'),
+    frequency: after('Frequency', '[a-z ]+?(?= Zakat)'), email: text.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0] ?? '',
+    credited: money(after('Credited to fund')), fee: money(after('Processor fee')), subsidy: money(after('Fee subsidy')),
+    receiptNumber: after('Receipt number', 'RC-[\\w-]+'),
+    refunds: text.slice(text.indexOf('Refunds'), text.indexOf('Payment events') > 0 ? text.indexOf('Payment events') : undefined),
+    events: text.slice(text.indexOf('Payment events')),
+  };
+}
+/** Refund form on /admin/donations ("Full refunds"). */
+export class RefundForm {
+  constructor(readonly page: Page) {}
+  get form(): Locator { return this.page.locator('main form').filter({ has: this.page.locator('select[name="donationId"]') }).first(); }
+  async open() { await this.page.goto('/admin/donations'); await this.page.waitForLoadState('networkidle').catch(() => undefined); }
+  /** Eligible gifts as listed: [{ value (uuid), label "DN-… · $x" }]. */
+  async options(): Promise<{ value: string; label: string }[]> {
+    if (!(await this.form.count())) return [];
+    return this.form.locator('select[name="donationId"] option')
+      .evaluateAll(os => os.map(o => ({ value: (o as HTMLOptionElement).value, label: (o.textContent ?? '').replace(/\s+/g, ' ').trim() })));
+  }
+  async fill(publicId: string, reason: string) {
+    const o = (await this.options()).find(x => x.label.startsWith(publicId + ' '));
+    if (!o) throw new Error(`${publicId} is not listed as eligible for a full refund`);
+    await this.form.locator('select[name="donationId"]').selectOption(o.value);
+    await this.form.locator('input[name="reason"], textarea[name="reason"]').fill(reason);
+  }
+  get submit(): Locator { return this.form.getByRole('button', { name: /Issue full refund/ }); }
+}
+/** Fund card balances on /admin/funds, e.g. { Education: 0.67, Zakat: 1 }. */
+export async function fundBalances(page: Page): Promise<Record<string, number>> {
+  await page.goto('/admin/funds'); await page.waitForLoadState('networkidle').catch(() => undefined);
+  const t = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  const cards = t.slice(t.indexOf('→') + 1, t.indexOf('Zakat fund ·') > 0 ? t.indexOf('Zakat fund ·') : undefined);
+  const out: Record<string, number> = {};
+  for (const m of cards.matchAll(/([A-Z][A-Za-z&/ ]+?) \$([\d,.]+)/g)) out[m[1].trim()] = money(m[2]);
+  return out;
+}
+/** Fund reconciliation row cells for one fund (expands the section). */
+export async function reconciliationRow(page: Page, fund: string): Promise<string[]> {
+  const l = new DonationsPage(page); await l.open();
+  const d = await l.expand('Fund reconciliation');
+  return d.locator('tr').filter({ hasText: new RegExp(`^\\s*${fund}\\b`) }).first()
+    .evaluate(r => [...(r as HTMLTableRowElement).cells].map(c => (c.textContent ?? '').replace(/\s+/g, ' ').trim())).catch(() => []);
+}
+/**
+ * Teardown: full-refunds every confirmed gift of the automation's aliases (checked on each gift's detail page), so
+ * QA payments don't pile up in fund balances. Never touches other donors.
+ */
+export async function refundQaGifts(page: Page, isOurs: (email: string) => boolean, reason: string): Promise<string[]> {
+  const done: string[] = [];
+  const f = new RefundForm(page);
+  for (let i = 0; i < 30; i++) {
+    await f.open();
+    let target: string | undefined;
+    for (const o of await f.options()) {
+      const dn = o.label.split(' ')[0];
+      if (done.includes(dn)) continue;
+      await page.goto(`/admin/donations/${o.value}`);
+      await page.getByText('Gross amount').first().waitFor({ timeout: 30_000 });
+      const text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+      if (isOurs(text.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0] ?? '')) { target = dn; break; }
+    }
+    if (!target) break;
+    await f.open(); await f.fill(target, reason);
+    await clickAndSave(page, f.submit);
+    done.push(target);
+  }
+  return done;
+}
+
+/** "$1,234.50" → 1234.5 */
+export const money = (s: string | undefined): number => Number((s ?? '').replace(/[^\d.]/g, '')) || 0;
 
 export class FundsPage extends AdminPage {
   readonly fund: Locator; readonly sort: Locator;
@@ -271,6 +399,17 @@ export class ContentEditPage extends AdminPage {
  * Returns every still-pending child submission of `orgName` whose story contains `marker` (QA probe clean-up).
  * Only touches QA data: callers pass a QA org name and the QA probe marker. Returns the SUB references returned.
  */
+/**
+ * Clicks a server-action button and waits for its POST to finish. Navigating away right after the click cancelled
+ * the action (probe tickets stayed "New" across many runs), so clean-ups must use this.
+ */
+export async function clickAndSave(page: Page, button: Locator) {
+  const saved = page.waitForResponse(r => r.request().method() === 'POST', { timeout: 20_000 }).catch(() => null);
+  await button.click();
+  await saved;
+  await page.waitForLoadState('load'); await page.waitForTimeout(500);
+}
+
 export async function returnProbeSubmissions(page: Page, orgName: string, marker: string): Promise<string[]> {
   // The submissions list is capped (no pagination), so also collect the "Waiting for staff" links from the org record(s).
   const list = new AdminPage(page, '/admin/beneficiaries/submissions'); await list.open();
@@ -290,8 +429,7 @@ export async function returnProbeSubmissions(page: Page, orgName: string, marker
     const form = page.locator('main form', { has: page.getByRole('button', { name: 'Return with reason' }) });
     if (!(await form.count())) continue;
     await form.locator('textarea[name="reason"]').fill('QA automation artefact: validation probe, not a real child. Returned automatically.');
-    await form.getByRole('button', { name: 'Return with reason' }).click();
-    await page.waitForLoadState('load'); await page.waitForTimeout(1000);
+    await clickAndSave(page, form.getByRole('button', { name: 'Return with reason' }));
     done.push(t.match(/SUB-[0-9A-F]{8}/)?.[0] || h);
   }
   return done;
@@ -309,8 +447,7 @@ export async function returnProbeUpdates(page: Page, marker: string): Promise<nu
       const form = page.locator('main form', { has: page.getByRole('button', { name: 'Return with reason' }) });
       if (!(await page.locator('main').innerText()).includes(marker) || !(await form.count())) continue;
       await form.locator('textarea[name="reason"]').fill('QA automation artefact, returned automatically.');
-      await form.getByRole('button', { name: 'Return with reason' }).click();
-      await page.waitForLoadState('load'); await page.waitForTimeout(800);
+      await clickAndSave(page, form.getByRole('button', { name: 'Return with reason' }));
       n++; did = true; break;
     }
     if (!did) break;
@@ -327,8 +464,7 @@ export async function declineProbeProfileChange(page: Page, orgHref: string, mar
   const section = page.locator('main :is(section, div)').filter({ has: form }).filter({ hasText: marker }).last();
   if (!(await section.count())) return false;
   await form.locator('input[name="note"]').fill('QA automation artefact, declined automatically.').catch(() => undefined);
-  await form.getByRole('button', { name: 'Do not approve' }).click();
-  await page.waitForLoadState('load'); await page.waitForTimeout(800);
+  await clickAndSave(page, form.getByRole('button', { name: 'Do not approve' }));
   return true;
 }
 
@@ -337,18 +473,25 @@ export const PROBE_TEXT = /QA (server-action|replay|stale-form) probe|QA no-sess
 
 /** Resolves open support tickets whose preview matches PROBE_TEXT and whose sender matches `who` (QA contacts only). */
 export async function resolveProbeTickets(page: Page, who: RegExp = /QA Org (B )?Contact/): Promise<string[]> {
-  const done: string[] = [];
+  const done: string[] = []; const seen: string[] = [];
   for (let guard = 0; guard < 40; guard++) { // re-read the list after each change
     const inbox = new AdminPage(page, '/admin/inbox'); await inbox.open();
+    // Row textContent runs the cells together ("NORMALResolvedOpen chat"), so no \b before "Resolved".
     const row = page.locator('main a[href^="/admin/inbox/"]')
-      .filter({ hasText: PROBE_TEXT }).filter({ hasText: who }).filter({ hasNotText: /\bResolved\b/ })
-      .filter({ hasNotText: new RegExp(done.join('|') || '^$') }).first();
+      .filter({ hasText: PROBE_TEXT }).filter({ hasText: who }).filter({ hasNotText: /Resolved\s*Open chat|\bResolved\b/ })
+      .filter({ hasNotText: new RegExp(seen.join('|') || '^$') }).first();
     if (!(await row.count())) break;
     const ref = (await row.innerText()).match(/T-[0-9A-F]{8}/)?.[0] || `#${guard}`;
-    done.push(ref);
-    await row.click(); await page.waitForLoadState('load');
+    seen.push(ref);
+    // goto, not click: the row is a client-side link, so 'load' fired while the list was still showing.
+    await page.goto((await row.getAttribute('href'))!); await page.waitForLoadState('load');
     const btn = page.getByRole('button', { name: /mark resolved/i });
-    if (await btn.count()) { await btn.click(); await page.waitForLoadState('load'); await page.waitForTimeout(800); }
+    await btn.waitFor({ timeout: 15_000 }).catch(() => undefined);
+    if (await btn.count()) {
+      // Wait for the server action to finish: navigating away early cancelled it, so tickets stayed "New".
+      await clickAndSave(page, btn);
+      if (await page.getByRole('button', { name: /^reopen$/i }).waitFor({ timeout: 15_000 }).then(() => true, () => false)) done.push(ref);
+    }
   }
   return done;
 }
@@ -363,8 +506,86 @@ export async function reviewProbeDocuments(page: Page, orgHref: string, name: Re
     const idx = await items.evaluateAll((lis, src) => lis.findIndex(li =>
       new RegExp(src).test(li.textContent || '') && !!li.querySelector('button') && /Mark reviewed/.test(li.textContent || '')), name.source);
     if (idx < 0) break;
-    await items.nth(idx).getByRole('button', { name: 'Mark reviewed' }).click();
-    await page.waitForLoadState('load'); await page.waitForTimeout(800);
+    await clickAndSave(page, items.nth(idx).getByRole('button', { name: 'Mark reviewed' }));
+    n++;
+  }
+  return n;
+}
+
+/**
+ * Beneficiaries cannot be deleted. Probe records whose Program matches `program` are set to approval "rejected",
+ * eligibility "ineligible", consent "missing" (never public). The QA child and the real child are always skipped.
+ * Returns how many were changed and the internal IDs (BN-…) of every matching record.
+ */
+export async function retireProbeBeneficiaries(page: Page, program: RegExp): Promise<{ changed: number; ids: string[] }> {
+  await page.goto('/admin/beneficiaries'); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+  const rows = await page.locator('main tr').evaluateAll((trs, src) => trs.filter(tr => new RegExp(src).test(tr.textContent || ''))
+    .map(tr => ({ text: tr.textContent || '', href: tr.querySelector('a[href^="/admin/beneficiaries/"]')?.getAttribute('href') || '' })), program.source);
+  const probes = rows.filter(r => r.href && !/SP-62D428DF|SP-36F302C6/.test(r.text));
+  const ids = probes.map(r => r.text.match(/BN-[0-9A-F]{8}/)?.[0] ?? '').filter(Boolean);
+  let changed = 0;
+  for (const href of [...new Set(probes.map(r => r.href))]) {
+    await page.goto(`${href}?edit=1`); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    const f = page.locator('main form', { has: page.getByRole('button', { name: 'Save changes' }) });
+    if ((await f.locator('[name="approvalStatus"]').inputValue()) === 'rejected') continue;
+    await f.locator('[name="approvalStatus"]').selectOption('rejected');
+    await f.locator('[name="eligibilityStatus"]').selectOption('ineligible');
+    await f.locator('[name="consentStatus"]').selectOption('missing');
+    await f.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForLoadState('load'); await page.waitForTimeout(1500);
+    changed++;
+  }
+  return { changed, ids };
+}
+
+/** Seeded values of the public QA child (scripts/seed-test-data.cjs). */
+export const QA_CHILD_BASELINE = {
+  privateFullLegalName: 'QA Test Child (not a real person)',
+  privateDateOfBirth: '',
+  privateGuardianInfo: 'QA test data, not a real guardian',
+  storyPublic: 'QA TEST PROFILE. This is not a real child. It exists only so Barakah Foundation can run automated quality checks of the website. Please do not sponsor.',
+};
+/**
+ * Safety net for the weekly exposure/XSS checks: if the public QA child still carries a QA probe value
+ * ("QA Private Legal …", "QA Guardian …", "QA story …"), put the seeded values back. Returns the fields restored.
+ */
+export async function restoreQaChild(page: Page, spId: string): Promise<string[]> {
+  await page.goto('/admin/beneficiaries'); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+  const href = await page.locator('main tr', { hasText: spId }).first().locator('a[href^="/admin/beneficiaries/"]').first().getAttribute('href', { timeout: 15_000 });
+  await page.goto(`${href}?edit=1`); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+  const f = page.locator('main form', { has: page.getByRole('button', { name: 'Save changes' }) });
+  const probe: Record<string, RegExp> = { privateFullLegalName: /^QA Private Legal/, privateDateOfBirth: /^2015-01-02$/, privateGuardianInfo: /^QA Guardian/, storyPublic: /^QA story /, };
+  const fixed: string[] = [];
+  for (const [name, re] of Object.entries(probe)) {
+    const el = f.locator(`[name="${name}"]`);
+    if (re.test(await el.inputValue())) { await el.fill(QA_CHILD_BASELINE[name as keyof typeof QA_CHILD_BASELINE]); fixed.push(name); }
+  }
+  if (fixed.length) {
+    await f.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForLoadState('load'); await page.waitForTimeout(2000);
+  }
+  return fixed;
+}
+
+/**
+ * Sets every sponsorship of the given beneficiaries (BN-… internal IDs; the list shows IDs only, not the stage note)
+ * to inactive. Returns how many were changed.
+ */
+export async function deactivateProbeSponsorships(page: Page, beneficiaryIds: string[]): Promise<number> {
+  if (!beneficiaryIds.length) return 0;
+  let n = 0;
+  for (let guard = 0; guard < 15; guard++) {
+    await page.goto('/admin/sponsorships'); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    const href = await page.locator('main tr').evaluateAll((trs, ids) => trs
+      .filter(tr => ids.some(id => (tr.textContent || '').includes(id)) && !/Inactive/i.test(tr.lastElementChild?.textContent || ''))
+      .map(tr => tr.querySelector('a[href^="/admin/sponsorships/"]')?.getAttribute('href') || '').find(h => /[0-9a-f-]{36}/.test(h)) ?? null, beneficiaryIds);
+    if (!href) break;
+    await page.goto(`${href}?edit=1`); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    const f = page.locator('main form', { has: page.locator('[name="status"]') });
+    if (!(await f.count())) break;
+    await f.locator('[name="status"]').selectOption('inactive');
+    await f.locator('button[type="submit"]').last().click();
+    await page.waitForLoadState('load'); await page.waitForTimeout(1500);
     n++;
   }
   return n;

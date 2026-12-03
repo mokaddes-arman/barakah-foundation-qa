@@ -49,8 +49,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Install browsers (Chromium; Firefox + WebKit for the cross-browser smoke TC-BS-01-021)
+        run: npx playwright install --with-deps chromium firefox webkit
 
       - name: Run suite
         id: tests
