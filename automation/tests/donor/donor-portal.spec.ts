@@ -372,12 +372,13 @@ async function paidReceiptHref(page: Page): Promise<string | null> {
 
 test.describe('DP-03 / DP-05 shell and session (signed in)', () => {
   test(...tc('TC-DP-05-002', 'aria-current="page" marks the active nav item; a ?ticket sub-route keeps SUPPORT active'), async ({ page }) => {
+    // aria-current is set by the client-side nav after hydration: poll (CI read it too early on 2026-12-10).
     for (const [label, path] of NAV) {
       await open(page, path);
-      expect(await current(page), path).toEqual([label]);
+      await expect.poll(() => current(page), { message: path, timeout: 10_000 }).toEqual([label]);
     }
     await open(page, '/portal/support?ticket=00000000-0000-0000-0000-000000000000');
-    expect(await current(page), 'sub-route').toEqual(['SUPPORT']);
+    await expect.poll(() => current(page), { message: 'sub-route', timeout: 10_000 }).toEqual(['SUPPORT']);
     await open(page, '/portal/impact');
     expect(await current(page), 'Overview is active only on exactly /portal').not.toContain('OVERVIEW');
   });

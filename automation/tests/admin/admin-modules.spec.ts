@@ -130,6 +130,8 @@ test.describe('AP-03 Donors (QA donor only as search target)', () => {
     expect(donorId, 'donor ID shown').toBeTruthy();
     for (const q of ['QA Donor', donorId!]) {
       await d.searchFor(q);
+      // Wait for the result table: reading right after navigation saw 0 rows under a loaded full run (2026-12-10, CI).
+      await expect.soft(d.bodyRows(), `"${q}" result rendered`).toHaveCount(1, { timeout: 15_000 });
       const rows = await d.bodyRows().allInnerTexts();
       expect.soft(rows.length, `"${q}" rows`).toBe(1);
       expect.soft(rows[0] || '', `"${q}" finds the QA donor`).toContain(donorId!);
@@ -343,7 +345,8 @@ test.describe('AP-09 … AP-11 Contact, Support Inbox, Reporting', () => {
     expect(res?.status()).toBe(200);
     const i = new InboxPage(page);
     await expect(i.h1).toHaveText('Support Inbox');
-    expect(await i.bodyText()).not.toMatch(/error|something went wrong/i);
+    // Whole words only: QA probe tickets listed here contain XSS payloads such as `<img src=x onerror=…>` (2026-12-10).
+    expect(await i.bodyText()).not.toMatch(/\b(application error|server error|error occurred|something went wrong)\b/i);
     await expect(i.tab('All')).toBeVisible();
   });
 
