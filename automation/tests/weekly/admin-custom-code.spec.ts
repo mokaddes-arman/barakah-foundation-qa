@@ -56,7 +56,7 @@ async function where(page: Page, path: string, ids: string[]) {
 }
 
 test.describe('AP-15 / BS-08 / AP-18 Custom Code (snippets deleted afterwards)', () => {
-  test(...tc('TC-AP-15-002', 'header <meta>; counters; tag in the rendered <head>'), async ({ browser, page }) => {
+  test(...tc('TC-AP-15-002', 'header <meta>; counters; tag in the rendered <head>', ['TC-BS-08-009']), async ({ browser, page }) => {
     const a = await admin(browser);
     const label = `QA ${STAMP} header`;
     try {
@@ -85,7 +85,7 @@ test.describe('AP-15 / BS-08 / AP-18 Custom Code (snippets deleted afterwards)',
     } finally { await deleteSnippets(a.page, base); await a.ctx.close(); }
   });
 
-  test(...tc('TC-AP-15-003', 'body and footer destinations'), async ({ browser, page }) => {
+  test(...tc('TC-AP-15-003', 'body and footer destinations', ['TC-BS-08-010']), async ({ browser, page }) => {
     const a = await admin(browser);
     const base = `QA ${STAMP} bf`;
     try {
@@ -97,7 +97,7 @@ test.describe('AP-15 / BS-08 / AP-18 Custom Code (snippets deleted afterwards)',
     } finally { await deleteSnippets(a.page, base); await a.ctx.close(); }
   });
 
-  test(...tc('TC-AP-15-004', 'two header snippets: #1 before #2'), async ({ browser, page }) => {
+  test(...tc('TC-AP-15-004', 'two header snippets: #1 before #2', ['TC-BS-08-011']), async ({ browser, page }) => {
     const a = await admin(browser);
     const base = `QA ${STAMP} order`;
     try {

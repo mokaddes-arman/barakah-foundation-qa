@@ -21,6 +21,15 @@ function ensure(key, value) {
 }
 const strongPassword = () => 'Qa-' + crypto.randomBytes(12).toString('base64').replace(/[^A-Za-z0-9]/g, '') + '#7';
 const log = (...a) => console.log('•', ...a);
+/** RFC 6238 TOTP (SHA-1, 6 digits, 30 s) from a base32 setup key; same as src/utils/totp.ts. */
+function totp(secret, at = Date.now()) {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = 0, value = 0; const key = [];
+  for (const ch of secret.toUpperCase().replace(/[\s=-]/g, '')) { value = (value << 5) | A.indexOf(ch); bits += 5; if (bits >= 8) { key.push((value >>> (bits - 8)) & 0xff); bits -= 8; } }
+  const c = Math.floor(at / 30000); const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(c / 2 ** 32), 0); buf.writeUInt32BE(c % 2 ** 32, 4);
+  const h = crypto.createHmac('sha1', Buffer.from(key)).update(buf).digest(); const o = h[h.length - 1] & 0xf;
+  return String((((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1e6).padStart(6, '0');
+}
 
 const ROLES = [
   ['BOARD', 'qa_board', 'Board / Auditor'],
@@ -56,7 +65,17 @@ const ROLES = [
   await admin.goto(B + '/admin/login', { waitUntil: 'networkidle' });
   await admin.fill('input[name=username]', env.ADMIN_USER);
   await admin.fill('input[name=password]', env.ADMIN_PASSWORD);
-  await Promise.all([admin.waitForURL(u => !u.toString().includes('/login'), { timeout: 30000 }), admin.click('button[type=submit]')]);
+  await admin.click('button[type=submit]');
+  // MFA-aware (NOTES O2): answer the "Check your authenticator" step with ADMIN_TOTP_SECRET when it appears.
+  const code = admin.locator('main input[autocomplete="one-time-code"], main input[name*="code" i], main input[name*="totp" i], main input[inputmode="numeric"]').first();
+  const signedIn = () => admin.waitForURL(u => !/\/admin\/(login|mfa)/.test(new URL(u).pathname), { timeout: 30000 });
+  if (await Promise.race([signedIn().then(() => 'admin'), code.waitFor({ timeout: 30000 }).then(() => 'mfa')]) === 'mfa' || await code.isVisible().catch(() => false)) {
+    if (!env.ADMIN_TOTP_SECRET) throw new Error('ADMIN_USER asks for an MFA code: add ADMIN_TOTP_SECRET to .env');
+    if (30 - (Math.floor(Date.now() / 1000) % 30) < 8) await admin.waitForTimeout(9000);
+    await code.fill(totp(env.ADMIN_TOTP_SECRET));
+    await code.press('Enter');
+    await signedIn();
+  }
   log('admin signed in');
 
   // ---------- 1. role users ----------

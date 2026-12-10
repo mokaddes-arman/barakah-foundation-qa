@@ -7,7 +7,7 @@
     "test": "playwright test",
     "test:public": "playwright test --project=public",
     "test:api": "playwright test --project=api",
-    "test:donor": "playwright test --project=donor",
+    "test:donor": "playwright test --project=donor --project=donor-portal",
     "test:org": "playwright test --project=org",
     "test:admin": "playwright test --project=admin",
     "test:smoke": "playwright test --grep @P1",
@@ -19,8 +19,11 @@
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.65.1",
+    "@types/mailparser": "^3.9.0",
     "@types/node": "^22.20.7",
     "exceljs": "^4.4.0",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.2",
     "typescript": "^5.9.3"
   }
 }

@@ -6,8 +6,8 @@ import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { orgPage } from '../../src/support/sessions';
-import { OrgChildrenPage, OrgDocumentsPage, OrgLoginPage, OrgMessagesPage, OrgPortalPage, OrgRegisterPage, ORG_NAV, ORG_ROUTES } from '../../src/pages/org/OrgPages';
-import { adminSession, AdminPage, AuditTrailPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
+import { OrgChildrenPage, OrgDocumentsPage, OrgForgotPasswordPage, OrgLoginPage, OrgMessagesPage, OrgPortalPage, OrgRegisterPage, ORG_NAV, ORG_ROUTES } from '../../src/pages/org/OrgPages';
+import { adminSession, AdminPage, AuditTrailPage, DistributionsPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
 import { pdf } from '../../src/data/files';
 import { buildMultipart, captureAction, parseMultipart, replay, type CapturedAction } from '../../src/utils/multipart';
 
@@ -23,14 +23,20 @@ test.describe.configure({ mode: 'default' });
 const RUN_ID = process.env.QA_RUN_ID || 'local';
 const STAMP = RUN_ID.replace(/\D/g, '').slice(0, 12);
 const STATE_FILE = path.join(os.tmpdir(), `barakah-org-write-${RUN_ID}.json`);
-type State = { email?: string; password?: string; legal?: string; href?: string; ro?: string; posts?: number; dueBefore?: number; approvedBefore?: number };
+type State = {
+  email?: string; password?: string; legal?: string; href?: string; ro?: string; posts?: number; dueBefore?: number; approvedBefore?: number;
+  preApprove?: { approved: number; due: number; waiting: number }; offeredWhilePending?: boolean;
+};
 const load = (): State => (fs.existsSync(STATE_FILE) ? JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) : {});
 const save = (s: Partial<State>) => fs.writeFileSync(STATE_FILE, JSON.stringify({ ...load(), ...s }));
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });
 
-/** ISO-week parity picks the password case: even weeks test the 12-char boundary, odd weeks a 200-char password. */
+/** ISO-week parity picks the password case: even weeks test the 12-char lower boundary, odd weeks the 72-byte upper one. */
 const week = Math.ceil(((+new Date() - +new Date(new Date().getFullYear(), 0, 1)) / 86_400_000 + 1) / 7);
-const LONG_PASSWORD = week % 2 === 1;
+// QA_LONG_PASSWORD=0/1 forces the case. Since 2026-12-07 registration refuses passwords over 72 bytes
+// ("Use at most 72 bytes for the password"), so the long week registers with exactly 72 bytes and TC-OP-01-023
+// checks that every one of them counts and that a 200-char password is refused with that message.
+const LONG_PASSWORD = process.env.QA_LONG_PASSWORD ? process.env.QA_LONG_PASSWORD === '1' : week % 2 === 1;
 const XSS_CONTACT = 'QA <img src=x onerror=alert(1)> "><script>alert(1)</script>';
 const legalName = `QA Reg ${STAMP} বারাকাহ এতিমখানা برکت یتیم خانہ`;
 
@@ -77,13 +83,29 @@ async function overviewCounts(page: Page): Promise<{ approved: number; due: numb
   const m = (await o.bodyText()).match(/Recipient organizations (\d+) approved (\d+) in due diligence/);
   return { approved: Number(m?.[1]), due: Number(m?.[2]) };
 }
+/** The bell's `organizationsWaiting` count (GET /api/admin/notifications). */
+async function organizationsWaiting(page: Page): Promise<number> {
+  return Number(((await (await page.request.get('/api/admin/notifications')).json()) as { organizationsWaiting?: number }).organizationsWaiting);
+}
+/** True when this run's org is offered as a recipient on /admin/funds/distributions (nothing is recorded). */
+async function offeredForDistribution(page: Page): Promise<boolean> {
+  const d = new DistributionsPage(page); await d.open();
+  return (await d.optionTexts(d.org)).some(o => o.includes(load().ro!));
+}
+/** Counters and the Distributions recipient list right before this run's org is approved (TC-AP-02-011, TC-AP-18-011). */
+async function snapshotBeforeApproval(browser: Browser) {
+  const a = await admin(browser);
+  const preApprove = { ...await overviewCounts(a.page), waiting: await organizationsWaiting(a.page) };
+  save({ preApprove, offeredWhilePending: await offeredForDistribution(a.page) });
+  await a.ctx.close();
+}
 
 test.describe('Registration (one new QA org per run)', () => {
-  test(...tc('TC-OP-01-009', `UI registration with a double-click; ${LONG_PASSWORD ? '200-char' : '12-char'} password; optional fields blank; Unicode legal name; XSS contact name; mass-assignment fields injected into the real request`), async ({ browser }) => {
+  test(...tc('TC-OP-01-009', `UI registration with a double-click; ${LONG_PASSWORD ? '72-byte' : '12-char'} password; optional fields blank; Unicode legal name; XSS contact name; mass-assignment fields injected into the real request`), async ({ browser }) => {
     test.setTimeout(180_000);
     { const a = await admin(browser); const c = await overviewCounts(a.page); save({ dueBefore: c.due, approvedBefore: c.approved }); await a.ctx.close(); }
     const email = env.ORG_EMAIL.replace(/\+[^@]*@/, `+reg${STAMP}@`);
-    const password = LONG_PASSWORD ? `Qa-Long#${'x'.repeat(170)}${STAMP}`.slice(0, 200) : `QaReg#${STAMP}`.slice(0, 12).padEnd(12, 'z');
+    const password = LONG_PASSWORD ? `Qa-Long#${STAMP}`.padEnd(72, 'x') : `QaReg#${STAMP}`.slice(0, 12).padEnd(12, 'z');
     save({ email, password, legal: legalName });
     const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
     const page = await ctx.newPage();
@@ -121,15 +143,33 @@ test.describe('Registration (one new QA org per run)', () => {
     expect(href, 'new org listed in admin').toBeTruthy();
   });
 
-  test(...tc(LONG_PASSWORD ? 'TC-OP-01-023' : 'TC-OP-01-004', LONG_PASSWORD ? '200-char password this week: sign-in works; first 72 chars + 1 different char fails' : '12-char password this week (boundary accepted)'), async ({ browser }) => {
+  test(...tc(LONG_PASSWORD ? 'TC-OP-01-023' : 'TC-OP-01-004', LONG_PASSWORD ? '72-byte password this week: sign-in works; the 72nd char counts; a 200-char registration is refused with a clear message' : '12-char password this week (boundary accepted)'), async ({ browser }) => {
+    test.setTimeout(150_000);
     const s = requireOrg();
     const good = await orgSignIn(browser, s.email, s.password);
     expect(good.ok, `sign-in with the registered password: ${good.message}`).toBe(true);
     await good.ctx.close();
     if (LONG_PASSWORD) {
-      const truncated = await orgSignIn(browser, s.email, `${s.password.slice(0, 72)}!`);
-      expect(truncated.ok, 'password silently truncated to 72 bytes').toBe(false);
-      await truncated.ctx.close();
+      expect(Buffer.byteLength(s.password), 'registered password is exactly 72 bytes').toBe(72);
+      const lastChanged = await orgSignIn(browser, s.email, `${s.password.slice(0, 71)}!`);
+      expect(lastChanged.ok, 'the 72nd byte is ignored (password truncated)').toBe(false);
+      await lastChanged.ctx.close();
+      // Over the limit: refused with a clear message, no 500, nothing created. Name pattern "QA Len <stamp>" is
+      // closed by teardown if the refusal ever stops working.
+      const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+      const page = await ctx.newPage();
+      const statuses: number[] = [];
+      page.on('response', r => { if (new URL(r.url()).pathname === '/organization/register' && r.request().method() === 'POST') statuses.push(r.status()); });
+      const r = new OrgRegisterPage(page); await r.open();
+      await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+      await r.fill({ legalName: `QA Len ${STAMP} long password`, email: env.ORG_EMAIL.replace(/\+[^@]*@/, `+len${STAMP}@`), password: `Qa-Long#${'x'.repeat(180)}${STAMP}`.slice(0, 200) });
+      await r.submit.click();
+      const msg = page.getByText(/at most 72 bytes|too long|72 (bytes|characters)/i).first();
+      await expect(msg, 'clear "too long" message for a 200-char password').toBeVisible({ timeout: 30_000 });
+      evidence(`200-char registration: "${(await msg.textContent())?.trim()}"; POST statuses ${statuses.join(',') || 'none (client-side)'}; still on ${new URL(page.url()).pathname}`);
+      expect(new URL(page.url()).pathname).toBe('/organization/register');
+      expect(statuses.filter(x => x >= 500), 'no 500 error').toEqual([]);
+      await ctx.close();
     } else {
       expect(s.password.length).toBe(12);
     }
@@ -171,6 +211,19 @@ test.describe('Registration (one new QA org per run)', () => {
     expect.soft(c.due, 'Overview "in due diligence" +1').toBe((s.dueBefore ?? 0) + 1);
     const audit = new AuditTrailPage(a.page); await audit.open();
     expect((await audit.rows().allInnerTexts()).slice(0, 30).join('\n')).toMatch(/Organization registered/i);
+    await a.ctx.close();
+  });
+
+  test(...tc('TC-AP-08-008', 'this run\'s self-registered org: list row and record'), async ({ browser }) => {
+    const s = requireOrg();
+    const a = await admin(browser);
+    const r = new RecipientsPage(a.page); await r.open();
+    const row = (await a.page.locator('main tr', { hasText: `QA Reg ${STAMP}` }).first().innerText()).replace(/\s+/g, ' ');
+    evidence(`list row: ${row.replace(/\S+@\S+/g, '<email>').slice(0, 160)}`);
+    expect(row, 'listed as pending due diligence').toMatch(/Pending( due diligence)?/i);
+    const t = await (await orgDetail(a.page)).recordText();
+    for (const want of [`QA Reg ${STAMP}`, s.ro!, s.email, 'Bangladesh', '<img src=x onerror=alert(1)>']) expect.soft(t, `registration data: ${want.replace(/\S+@\S+/, '<email>')}`).toContain(want);
+    expect(t).toContain('Pending due diligence');
     await a.ctx.close();
   });
 
@@ -283,6 +336,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
 
   test(...tc('TC-OP-04-003', 'approved by the Compliance role user'), async ({ browser }) => {
     requireOrg();
+    await snapshotBeforeApproval(browser); // for TC-AP-02-011 and TC-AP-18-011
     const { context, admin: comp } = await adminSession(browser, env.get('QA_ROLE_COMPLIANCE_USER'), env.QA_ROLE_PASSWORD);
     const d = new RecipientDetailPage(comp.page, load().href!); await d.open();
     expect(await d.statusOptions(), 'Pending: allowed transitions').toEqual(['Approved', 'Closed']);
@@ -303,7 +357,30 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await a.ctx.close();
   });
 
-  test(...tc('TC-OP-02-021', 'switch off while the org is signed in; reset half checks the neutral response only (no mailbox)'), async ({ browser }) => {
+  test(...tc('TC-AP-02-011', 'Overview counters and the bell\'s organizationsWaiting, just before and after TC-OP-04-003 approves this run\'s org'), async ({ browser }) => {
+    const s = requireOrg();
+    test.skip(!s.preApprove, 'Blocked: no snapshot from before the approval (TC-OP-04-003 did not start)');
+    const a = await admin(browser);
+    const now = { ...await overviewCounts(a.page), waiting: await organizationsWaiting(a.page) };
+    evidence(`before ${JSON.stringify(s.preApprove)} → after ${JSON.stringify(now)}`);
+    expect.soft(now.approved, 'approved +1').toBe(s.preApprove!.approved + 1);
+    expect.soft(now.due, 'in due diligence −1').toBe(s.preApprove!.due - 1);
+    expect(now.waiting, 'organizationsWaiting −1').toBe(s.preApprove!.waiting - 1);
+    await a.ctx.close();
+  });
+
+  test(...tc('TC-AP-18-011', 'this run\'s org on the Distributions form: not offered while pending, offered once approved (nothing is recorded; owner decision 2026-12-07); other approved orgs exist, so the "none approved" message is not shown'), async ({ browser }) => {
+    const s = requireOrg();
+    test.skip(s.offeredWhilePending === undefined, 'Blocked: no snapshot from before the approval (TC-OP-04-003 did not start)');
+    const a = await admin(browser);
+    const now = await offeredForDistribution(a.page);
+    evidence(`offered while pending: ${s.offeredWhilePending}; after approval: ${now}`);
+    expect(s.offeredWhilePending, 'pending org offered as a recipient').toBe(false);
+    expect(now, 'approved org offered as a recipient').toBe(true);
+    await a.ctx.close();
+  });
+
+  test(...tc('TC-OP-02-021', 'switch off while the org is signed in; reset half checks the neutral response only (no mailbox)', ['TC-AP-08-021']), async ({ browser }) => {
     const s = requireOrg();
     const o = await orgSignIn(browser, s.email, s.password);
     const a = await admin(browser);
@@ -316,9 +393,23 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     expect(again.ok, 'switched-off account signed in').toBe(false);
     expect(again.message).not.toMatch(/switched off|disabled|deactivated/i);
     await again.ctx.close(); await o.ctx.close(); await a.ctx.close();
+    // Forgot password for the switched-off account gets the same neutral answer every address gets ("If an active
+    // account uses that email…"); whether the email is suppressed needs mailbox access (scope note in TC-AP-08-021).
+    // One request only: the reset form is rate limited ("Too many attempts").
+    const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } }); const p = await ctx.newPage();
+    const f = new OrgForgotPasswordPage(p); await f.open();
+    await p.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    await f.email.fill(s.email); await f.submit.click();
+    await p.waitForTimeout(3000);
+    const answer = (await p.locator('main').innerText()).replace(/\s+/g, ' ');
+    await ctx.close();
+    evidence(`forgot-password (switched off): "${answer.match(/(If an active account[^.]*\.|Too many attempts[^.]*\.)/)?.[0] ?? answer.slice(-160)}"`);
+    expect(answer, 'reset answer reveals the switch-off').not.toMatch(/switched off|disabled|deactivated|suspended/i);
+    test.skip(/Too many attempts/i.test(answer), 'reset form rate limited right now; neutral-answer half not checked');
+    expect(answer, 'neutral answer').toMatch(/If an active account uses that email, a reset link is on its way/);
   });
 
-  test(...tc('TC-OP-02-022'), async ({ browser }) => {
+  test(...tc('TC-OP-02-022', 'sign-in works again; reset email half needs mailbox access', ['TC-AP-08-023', 'TC-OP-15-005']), async ({ browser }) => {
     const s = requireOrg();
     const a = await admin(browser);
     const d = await orgDetail(a.page);
@@ -334,7 +425,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await a.ctx.close();
   });
 
-  test(...tc('TC-OP-02-020', 'two contexts stand in for two browsers'), async ({ browser }) => {
+  test(...tc('TC-OP-02-020', 'two contexts stand in for two browsers; the org signs in again afterwards', ['TC-AP-08-022']), async ({ browser }) => {
     const s = requireOrg();
     const one = await orgSignIn(browser, s.email, s.password);
     const two = await orgSignIn(browser, s.email, s.password);
@@ -344,6 +435,9 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
       await o.page.goto('/organization/funds');
       await expect.soft(o.page, `${n} signed out`).toHaveURL(/\/organization\/login/);
     }
+    const again = await orgSignIn(browser, s.email, s.password);
+    expect.soft(again.ok, `org can sign in again normally: ${again.message}`).toBe(true);
+    await again.ctx.close();
     const audit = new AuditTrailPage(a.page); await audit.open();
     const rows = (await audit.rows().allInnerTexts()).slice(0, 20).join('\n');
     expect(rows, 'sign-out-everywhere audited with the admin name').toMatch(/Super Admin\s+Organization portal account signed out everywhere/);
@@ -351,7 +445,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await one.ctx.close(); await two.ctx.close(); await a.ctx.close();
   });
 
-  test(...tc('TC-OP-04-004', 'records what the org is told'), async ({ browser }) => {
+  test(...tc('TC-OP-04-004', 'records what the org is told; admin list status and Distributions recipient list checked too', ['TC-AP-08-015']), async ({ browser }) => {
     const s = requireOrg();
     const a = await admin(browser);
     const d = await orgDetail(a.page);
@@ -363,7 +457,11 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     for (const n of ORG_NAV) expect.soft(access[n], `${n} under enhanced monitoring`).toBe('ok');
     await o.page.goto('/organization');
     evidence(`org header: ${(await new OrgPortalPage(o.page).status.innerText().catch(() => '?'))}`);
-    await o.ctx.close(); await a.ctx.close();
+    await o.ctx.close();
+    expect.soft(await offeredForDistribution(a.page), 'still selectable for distributions').toBe(true);
+    const r = new RecipientsPage(a.page); await r.open();
+    expect.soft(await r.row(`QA Reg ${STAMP}`).innerText(), 'status shown in the admin list').toMatch(/Enhanced monitoring/i);
+    await a.ctx.close();
   });
 
   test(...tc('TC-OP-04-014', 'message form open when the admin suspends'), async ({ browser }) => {
@@ -386,16 +484,19 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await o.ctx.close(); await a.ctx.close();
   });
 
-  test(...tc('TC-OP-04-005'), async ({ browser }) => {
+  test(...tc('TC-OP-04-005', 'portal pages while suspended; not offered on the Distributions form', ['TC-AP-08-016']), async ({ browser }) => {
     const s = requireOrg();
     const o = await orgSignIn(browser, s.email, s.password);
     const access = await routeAccess(o.page);
     evidence(JSON.stringify(access));
     for (const n of ['Children', 'Updates', 'Funds', 'Documents'] as const) expect.soft(access[n], `${n} while suspended`).not.toBe('ok');
     await o.ctx.close();
+    const a = await admin(browser);
+    expect.soft(await offeredForDistribution(a.page), 'suspended org selectable for distributions').toBe(false);
+    await a.ctx.close();
   });
 
-  test(...tc('TC-OP-04-006', 'Org A actions replayed with the suspended session'), async ({ browser }) => {
+  test(...tc('TC-OP-04-006', 'Org A actions replayed with the suspended session', ['TC-AP-08-016']), async ({ browser }) => {
     const s = requireOrg();
     const marker = `suspended-replay-${STAMP}`;
     const orgA = await orgPage(browser, 'A');
@@ -411,7 +512,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await a.ctx.close();
   });
 
-  test(...tc('TC-OP-09-003'), async ({ browser }) => {
+  test(...tc('TC-OP-09-003', undefined, ['TC-AP-08-016']), async ({ browser }) => {
     const s = requireOrg();
     const o = await orgSignIn(browser, s.email, s.password);
     // Observed 2026-11-30: a suspended org lands on its restricted page, which carries a "Report a safeguarding
@@ -446,7 +547,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await o.ctx.close(); await a.ctx.close();
   });
 
-  test(...tc('TC-OP-04-008', 'reopened to Pending due diligence, then closed again (end state)'), async ({ browser }) => {
+  test(...tc('TC-OP-04-008', 'reopened to Pending due diligence, then closed again (end state); sign-in after that close checked', ['TC-AP-08-018']), async ({ browser }) => {
     const s = requireOrg();
     const a = await admin(browser);
     const d = await orgDetail(a.page);
@@ -458,6 +559,12 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await o.ctx.close();
     await d.changeStatus('Closed', `QA end of weekly run ${STAMP}`);
     expect(await d.status(), 'run leaves the QA org closed').toBe('Closed');
+    // TC-AP-08-018: a pending org that is closed gets no portal features.
+    const c = await orgSignIn(browser, s.email, s.password);
+    const access = c.ok ? await routeAccess(c.page) : { signIn: `refused: ${c.message.slice(0, 80)}` };
+    evidence(`after Pending → Closed: ${JSON.stringify(access)}`);
+    if (c.ok) for (const n of ['Children', 'Updates', 'Funds', 'Documents'] as const) expect.soft(access[n as keyof typeof access], `${n} after Pending → Closed`).not.toBe('ok');
+    await c.ctx.close();
     await a.ctx.close();
   });
 

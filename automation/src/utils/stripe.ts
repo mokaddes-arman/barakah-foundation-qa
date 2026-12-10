@@ -54,6 +54,19 @@ export const stripe = {
    * Cancels active TEST subscriptions whose customer email passes `isOurs` (the site has no admin cancel, and the
    * QA donor can't sign in yet). Returns the cancelled ids. Stripe then sends customer.subscription.deleted to the site.
    */
+  /** One TEST subscription (status, pause_collection, cancel_at_period_end). */
+  subscription: (id: string) => call<{ id: string; status: string; livemode: boolean; cancel_at_period_end: boolean; pause_collection: { behavior: string } | null }>(
+    'GET', `/subscriptions/${encodeURIComponent(id)}`),
+  /** Cancels ONE test subscription by id, now (teardown safety net of tests/weekly/donor-payments.spec.ts). */
+  /** A test refund (read only), e.g. to see a 4000…5126 refund turn `failed`. */
+  refund: (id: string) => call<{ id: string; status: string; amount: number; livemode: boolean }>('GET', `/refunds/${encodeURIComponent(id)}`),
+  async cancelSubscription(id: string): Promise<string> {
+    const s = await stripe.subscription(id);
+    if (s.livemode) throw new Error('refusing to cancel a live-mode subscription');
+    if (s.status === 'canceled') return 'already canceled';
+    await call('DELETE', `/subscriptions/${encodeURIComponent(id)}`);
+    return 'canceled';
+  },
   async cancelSubscriptions(isOurs: (email: string) => boolean): Promise<string[]> {
     const subs = (await call<{ data: { id: string; livemode: boolean; customer: { email?: string | null } }[] }>(
       'GET', '/subscriptions?status=active&limit=100&expand[]=data.customer')).data;
@@ -64,7 +77,7 @@ export const stripe = {
 };
 
 /** True for the automation's own aliases of ORG_EMAIL (never the QA donor or real donors). */
-export function isAutomationAlias(email: string, tags = ['checkout', 'formula', 'stripe', 'pay']): boolean {
+export function isAutomationAlias(email: string, tags = ['checkout', 'formula', 'stripe', 'pay', 'guest']): boolean {
   const base = env.ORG_EMAIL.replace(/\+[^@]*@/, '@').toLowerCase();
   const m = email.toLowerCase().match(/^([^+@]+)\+([a-z0-9-]+)@(.+)$/);
   return !!m && tags.includes(m[2]) && `${m[1]}@${m[3]}` === base;

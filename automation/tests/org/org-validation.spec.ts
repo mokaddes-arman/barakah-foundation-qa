@@ -558,7 +558,10 @@ test.describe('Read-only checks on existing QA data', () => {
     await ctx.close();
   });
 
-  test(...tc('TC-OP-01-022', 'client side only: records which formats the phone field accepts (letters need a product decision)'), async ({ orgRegister: r }) => {
+  test(...tc('TC-OP-01-022', 'client side only: records which formats the phone field accepts (letters need a product decision)'), async ({ browser }) => {
+    // Logged out: the org project's signed-in session is sent from /organization/register to /organization.
+    const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    const r = new OrgRegisterPage(await ctx.newPage());
     await r.open();
     await expect(r.phone).toHaveAttribute('type', 'tel');
     const accepted: string[] = [];
@@ -567,7 +570,8 @@ test.describe('Read-only checks on existing QA data', () => {
       if (await r.phone.evaluate(e => (e as HTMLInputElement).checkValidity())) accepted.push(v);
     }
     evidence(`accepted by the field: ${accepted.join(' | ') || 'none'}; pattern attribute: ${await r.phone.getAttribute('pattern') ?? 'none'}`);
-    for (const v of ['+880 1711-000000', '+1 (855) 555-1212 ext 4']) expect(accepted, `international format ${v}`).toContain(v);
+    for (const v of ['+880 1711-000000', '+1 (855) 555-1212 ext 4']) expect.soft(accepted, `international format ${v}`).toContain(v);
+    await ctx.close();
   });
 
   test(...tc('TC-OP-04-013', 'audit "emailed" entries vs the current mailbox state (delivery itself needs mailbox access)'), async ({ browser }) => {

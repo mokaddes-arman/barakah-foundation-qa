@@ -519,6 +519,77 @@ test.describe('OP-08 Documents (Org A)', () => {
     expect(stored, 'EICAR accepted').toBe(false);
     await page.context().close();
   });
+
+  test(...tc('TC-OP-07-007', 'Periodic report PDF accepted and listed for admin; .exe and 10 MB + 1 rejected with a message, nothing stored'), async ({ browser }) => {
+    const page = await orgA(browser);
+    const d = new OrgDocumentsPage(page);
+    const file = `weekly-${STAMP}-q-report.pdf`;
+    const bad = [
+      { name: `weekly-${STAMP}-tool.exe`, mimeType: 'application/x-msdownload', buffer: Buffer.concat([Buffer.from([0x4d, 0x5a, 0x90, 0x00]), Buffer.from('QA not a real program')]) },
+      pdfOfSize(TEN_MB + 1, `weekly-${STAMP}-over.pdf`),
+    ];
+    const messages: string[] = [];
+    for (const f of bad) {
+      await d.open();
+      const before = new Set((await d.main.innerText()).split(/\n+/).map(l => l.trim()));
+      await d.category.selectOption({ label: 'Periodic report' });
+      await d.file.setInputFiles(f);
+      await d.upload.click();
+      await page.waitForLoadState('load'); await page.waitForTimeout(2500);
+      // 10 MB takes a while to send: wait until the button no longer says "Uploading…".
+      await expect.poll(async () => (await d.main.innerText()).includes('Uploading…'), { timeout: 120_000, intervals: [2000] }).toBe(false);
+      const text = await d.main.innerText();
+      // A rejection message is a line that was not on the page before the upload (the helper text always is).
+      const fresh = text.split(/\n+/).map(l => l.trim()).filter(l => l && !before.has(l) && !l.includes(f.name));
+      const native = await d.file.evaluate(e => (e as HTMLInputElement).validationMessage);
+      messages.push(`${f.name.replace(`weekly-${STAMP}-`, '')}: ${fresh.join(' / ').slice(0, 160) || (native ? `(native) ${native}` : '(no message found)')}`);
+      expect(text, `${f.name} stored`).not.toContain(f.name);
+    }
+    await d.open();
+    await d.category.selectOption({ label: 'Periodic report' });
+    await d.file.setInputFiles(pdf(`QA quarterly report ${MARK}`, file));
+    await d.upload.click();
+    await expect(d.main).toContainText(file, { timeout: 30_000 });
+    await page.context().close();
+    const a = await admin(browser);
+    const r = new RecipientsPage(a.page); await r.open();
+    await a.page.goto((await r.detailHrefFor(env.ORG_LEGAL_NAME))!);
+    await expect(a.page.locator('main')).toContainText(file);
+    evidence(`rejected: ${messages.join(' || ')}; ${file} accepted and listed in admin`);
+    for (const m of messages) expect.soft(m, 'rejection message shown').not.toContain('(no message found)');
+    await a.ctx.close();
+  });
+
+  test(...tc('TC-AP-08-029', 'the run\'s new Periodic report: not reviewed → Mark reviewed → "Reviewed"; kind shown (portal uploads carry no SUB-/SP- reference)'), async ({ browser }) => {
+    const file = `weekly-${STAMP}-review-${Date.now() % 100_000}.pdf`; // unique per attempt: a rerun must not find an older copy
+    const page = await orgA(browser);
+    const d = new OrgDocumentsPage(page); await d.open();
+    await d.category.selectOption({ label: 'Periodic report' });
+    await d.file.setInputFiles(pdf(`QA review-state report ${MARK}`, file));
+    await d.upload.click();
+    await expect(d.main).toContainText(file, { timeout: 30_000 });
+    await page.context().close();
+    const a = await admin(browser);
+    const r = new RecipientsPage(a.page); await r.open();
+    const href = (await r.detailHrefFor(env.ORG_LEGAL_NAME))!;
+    await a.page.goto(href);
+    const row = a.page.locator('main li').filter({ hasText: file }).first();
+    const before = (await row.innerText()).replace(/\s+/g, ' ');
+    const mark = row.getByRole('button', { name: 'Mark reviewed' });
+    expect(await mark.count(), 'new document offers Mark reviewed').toBe(1);
+    expect(before, 'not shown as reviewed yet').not.toMatch(/Reviewed/);
+    expect(before, 'kind').toMatch(/Periodic report/i);
+    expect(before, 'not-reviewed state').toMatch(/Pending review/i);
+    await mark.click();
+    await a.page.waitForTimeout(1500);
+    await a.page.goto(href);
+    const after = (await a.page.locator('main li').filter({ hasText: file }).first().innerText()).replace(/\s+/g, ' ');
+    evidence(`before: "${before}"; after: "${after}"`);
+    expect(after).toMatch(/Reviewed/);
+    expect(await a.page.locator('main li').filter({ hasText: file }).getByRole('button', { name: 'Mark reviewed' }).count(), 'button gone').toBe(0);
+    expect(after, 'no child reference on a portal report').not.toMatch(/SUB-|SP-/);
+    await a.ctx.close();
+  });
 });
 
 test.describe('OP-09 Messages (Org A)', () => {

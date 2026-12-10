@@ -2,7 +2,7 @@ import type { Browser, Page } from '@playwright/test';
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { ContactPage } from '../../src/pages/public/PublicPages';
-import { AdminPage } from '../../src/pages/admin/AdminPages';
+import { AdminPage, AuditTrailPage } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
 
 /**
@@ -20,6 +20,8 @@ const QA_EMAIL = 'qa-contact@example.com';
 const UNICODE = 'বারাকাহ শিক্ষা برکت عربي 😊🌙';
 const OK_MESSAGE = `QA weekly contact check ${STAMP}: please ignore. ${UNICODE}`;
 let okConfirmation = '';
+const THROTTLED = /please wait a few minutes|too many|slow down/i;
+interface Notifications { unread: number; notifications: Array<{ kind: string; title: string; href: string }> }
 
 /** Submits the form. The form throttles after ~6 messages ("Please wait a few minutes…"), so a throttled send waits 3 min and retries (twice). */
 async function submit(page: Page, o: { name: string; email?: string; category?: string; message: string }) {
@@ -70,11 +72,13 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
     expect(t).not.toMatch(/error|failed|try again/i);
   });
 
-  test(...tc('TC-BS-04-009', 'the TC-BS-04-008 submission'), async ({ browser }) => {
+  test(...tc('TC-BS-04-009', 'the TC-BS-04-008 submission (Zakat Question)', ['TC-AP-09-002']), async ({ browser }) => {
     const a = await adminContact(browser);
     const row = rowsNamed(a.page, NAME('ok')).first();
     await expect(row).toBeVisible();
     await row.click(); await a.page.waitForLoadState('load');
+    // The detail panel streams in after the click (a blank skeleton first).
+    await expect(a.page.locator('main')).toContainText(OK_MESSAGE.slice(0, 40), { timeout: 30_000 });
     const t = (await a.page.locator('main').innerText()).replace(/\s+/g, ' ');
     for (const want of [NAME('ok'), QA_EMAIL, 'Zakat Question', OK_MESSAGE]) expect.soft(t, want).toContain(want);
     expect.soft(t, 'timestamp').toMatch(/\d{4}|\bago\b|AM|PM/);
@@ -105,15 +109,18 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
     await a.close();
   });
 
-  test(...tc('TC-BS-04-012'), async ({ page, browser }) => {
+  test(...tc('TC-BS-04-012', 'probe in the name and the message; admin list and detail', ['TC-AP-09-004']), async ({ page, browser }) => {
     const xss = '<img src=x onerror=alert(1)>';
-    await submit(page, { name: NAME(xss), message: `QA weekly ${STAMP} xss ${xss}"><script>alert(1)</script>` });
+    const message = `QA weekly ${STAMP} xss ${xss}"><script>alert(1)</script>`;
+    await submit(page, { name: NAME(xss), message });
     const a = await adminContact(browser);
     let dialogs = 0; a.page.on('dialog', d => { dialogs++; d.dismiss(); });
     const row = rowsNamed(a.page, NAME(xss)).first();
     await expect(row, 'name shown literally in the list').toBeVisible();
     await row.click(); await a.page.waitForLoadState('load'); await a.page.waitForTimeout(1500);
     await expect(a.page.locator('main')).toContainText(xss);
+    await expect(a.page.locator('main'), 'message shown literally (escaped)').toContainText(`"><script>alert(1)</script>`);
+    expect(await a.page.locator('main img[src="x"]').count(), 'probe became an <img> element').toBe(0);
     expect(dialogs, 'script ran in admin').toBe(0);
     await a.close();
   });
@@ -145,6 +152,51 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
     await page.waitForTimeout(4000);
     const a = await adminContact(browser);
     expect(await rowsNamed(a.page, NAME('double')).count(), 'records from one double-click').toBe(1);
+    await a.close();
+  });
+
+  test(...tc('TC-AP-02-007', 'contact half (the portal-ticket half needs a signed-in donor, blocked until the QA donor is verified)'), async ({ page, browser }) => {
+    const a = await adminContact(browser);
+    const unread = async () => ((await (await a.page.request.get('/api/admin/notifications')).json()) as Notifications);
+    const before = await unread();
+    await submit(page, { name: NAME('bell'), message: `QA weekly ${STAMP} notification check` });
+    let after = before;
+    for (let i = 0; i < 6 && after.unread <= before.unread; i++) { await a.page.waitForTimeout(5000); after = await unread(); }
+    const item = after.notifications.find(n => n.title.includes(NAME('bell')));
+    evidence(`unread ${before.unread} → ${after.unread}; item: ${item ? `${item.kind} "${item.title}" → ${item.href}` : '(none for this submission)'}`);
+    expect(after.unread, 'unread count +1').toBeGreaterThanOrEqual(before.unread + 1);
+    expect(item?.href, 'notification links to /admin/contact').toMatch(/^\/admin\/contact/);
+    await new AdminPage(a.page, '/admin/contact').open();
+    const label = (await new AdminPage(a.page).notifications.getAttribute('aria-label')) ?? (await new AdminPage(a.page).notifications.innerText());
+    expect(Number(label.match(/(\d+) unread/)?.[1] ?? 0), `bell after reload ("${label}")`).toBeGreaterThanOrEqual(before.unread + 1);
+    await a.close();
+  });
+
+  test(...tc('TC-AP-09-005', 'deletes this run\'s notification-check row; the Audit Trail keeps the deletion', ['TC-AP-12-007']), async ({ browser }) => {
+    const a = await adminContact(browser);
+    const name = (await rowsNamed(a.page, NAME('bell')).count()) ? NAME('bell') : NAME('double');
+    const row = rowsNamed(a.page, name).first();
+    test.skip(!(await row.count()), 'Blocked: no row of this run to delete (TC-AP-02-007 / TC-BS-04-014 did not store one)');
+    const href = (await row.getAttribute('href'))!;
+    const id = href.split('/').pop()!;
+    let prompt = '';
+    a.page.once('dialog', d => { prompt = d.message(); d.accept(); });
+    const del = a.page.getByRole('button', { name: new RegExp(`Delete conversation with ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }).first();
+    await del.click();
+    await expect(del).toHaveCount(0, { timeout: 15_000 });
+    evidence(`confirmation prompt: "${prompt}"`);
+    expect(prompt, 'confirmation prompt before deleting').toMatch(/delete|remove|permanent/i);
+    await new AdminPage(a.page, '/admin/contact').open();
+    expect(await rowsNamed(a.page, name).count(), 'row gone after reload').toBe(0);
+    const res = await a.page.request.get(href, { maxRedirects: 0 });
+    const body = await res.text();
+    evidence(`old detail URL → HTTP ${res.status()}`);
+    expect(body, 'deleted message still served').not.toContain(`QA weekly ${STAMP}`);
+    const audit = new AuditTrailPage(a.page); await audit.open();
+    const rows = (await audit.rows().allInnerTexts()).slice(0, 40).map(r => r.replace(/\s+/g, ' '));
+    const entry = rows.find(r => r.includes(id)) ?? rows.find(r => /conversation|contact (message|submission)/i.test(r) && /delet|remov/i.test(r)) ?? '';
+    evidence(`audit: ${entry || '(no entry for the deletion)'}`);
+    expect(entry, `deletion of conversation ${id} recorded in the Audit Trail`).toMatch(/delet|remov/i);
     await a.close();
   });
 
@@ -189,6 +241,25 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
     const a = await adminContact(browser);
     const t = await a.page.locator('main').innerText();
     for (const tag of ['v-empty-name', 'v-empty-email', 'v-bad-email', 'v-bad-category']) expect.soft(t, `${tag} stored`).not.toContain(tag);
+    await a.close();
+  });
+
+  test(...tc('TC-AP-09-006', 'real contact action replayed with the hidden "company_website" field filled'), async ({ page, browser }) => {
+    const cap = await captureContact(page);
+    const bot = setField(setField(setField(cap, 'name', NAME('honeypot')), 'message', `QA weekly ${STAMP} honeypot probe`), 'company_website', 'https://qa-spam.example');
+    let res = await replay(page.request, bot, { timeout: 60_000 });
+    let body = await res.text();
+    for (let i = 0; i < 2 && THROTTLED.test(body); i++) {
+      evidence(`honeypot replay throttled (attempt ${i + 1}); retrying after 3 min`);
+      await page.waitForTimeout(180_000);
+      res = await replay(page.request, bot, { timeout: 60_000 });
+      body = await res.text();
+    }
+    evidence(`honeypot replay → HTTP ${res.status()}; ${THROTTLED.test(body) ? 'still throttled' : /thank you/i.test(body) ? 'answered like a success' : 'no success text'}`);
+    test.skip(THROTTLED.test(body), 'Inconclusive: the contact form was still throttling');
+    expect(res.status(), 'no 500').toBeLessThan(500);
+    const a = await adminContact(browser);
+    expect(await rowsNamed(a.page, NAME('honeypot')).count(), 'honeypot submission listed in admin').toBe(0);
     await a.close();
   });
 

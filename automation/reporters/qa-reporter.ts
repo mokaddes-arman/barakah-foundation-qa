@@ -46,6 +46,7 @@ export default class QaReporter implements Reporter {
     const rel = (p?: string) => (p ? path.relative(this.runDir, p).split(path.sep).join('/') : undefined);
 
     const results: ResultRow[] = [];
+    const coveredBy = new Map<string, Status>();
     const setupErrors: string[] = [];
 
     for (const test of this.suite.allTests()) {
@@ -58,6 +59,7 @@ export default class QaReporter implements Reporter {
         continue;
       }
       const tcId = (test.annotations.find(a => a.type === 'tc')?.description) || test.title.match(TC_ID_RE)?.[0] || '';
+      const covers = test.annotations.filter(a => a.type === 'covers').map(a => a.description || '');
       const doc = catalog.get(tcId);
       const outcome = test.outcome();
       let status: Status;
@@ -82,6 +84,7 @@ export default class QaReporter implements Reporter {
         trace = rel(tr?.path);
       }
       const skipNote = test.annotations.find(a => a.type === 'skip' || a.type === 'fixme')?.description;
+      for (const id of covers) if (!coveredBy.has(id) || status === 'Failed') coveredBy.set(id, status);
       results.push({
         tcId: tcId || '(no TC id)',
         title: doc?.title || test.title.replace(TC_ID_RE, '').trim(),
@@ -157,6 +160,8 @@ export default class QaReporter implements Reporter {
     }
 
     const byId = new Map(results.map(r => [r.tcId, r]));
+    // Cases proven by another case's test (tc(id, note, covers)) count as automated with that test's status.
+    for (const [id, status] of coveredBy) if (!byId.has(id)) byId.set(id, { status } as ResultRow);
     const coverage: CoverageRow[] = [...catalog.values()].map(c => ({
       tcId: c.id, portal: c.portal, module: `${c.moduleId} ${c.moduleName}`.trim(), title: c.title, priority: c.priority,
       type: c.type, docEnv: c.env, automated: byId.has(c.id), status: byId.get(c.id)?.status || 'Not automated',

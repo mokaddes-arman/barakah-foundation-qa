@@ -19,7 +19,8 @@ test.describe('AP-01 / AP-02 Shell & overview', () => {
 
   test(...tc('TC-AP-02-008'), async ({ admin }) => {
     await admin.open();
-    await expect(admin.taxPill).toHaveText(/501\(c\)\(3\) application pending|501\(c\)\(3\) approved/i);
+    // The tax-status pill was removed on purpose (owner, 2026-12-07; NOTES O24): tax status lives in Settings only.
+    await expect(admin.taxPill).toHaveCount(0);
     await expect(admin.page.getByText(/PROTECT THIS SUPER ADMIN ACCOUNT/i)).toBeVisible();
   });
 

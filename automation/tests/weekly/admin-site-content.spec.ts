@@ -71,10 +71,15 @@ async function moveTo(page: Page, label: string, index: number) {
     await handle(page, label).focus();
     await page.keyboard.press('Space'); await page.waitForTimeout(400);
     await page.keyboard.press(index < from ? 'ArrowUp' : 'ArrowDown'); await page.waitForTimeout(400);
-    await page.keyboard.press('Space'); await page.waitForTimeout(2500);
+    await page.keyboard.press('Space'); await page.waitForTimeout(300);
+    // Screen-reader announcement of the drop (dnd-kit live region), for TC-AP-20-019.
+    announced.push((await page.locator('[aria-live]').allInnerTexts()).map(t => t.trim()).filter(Boolean).join(' | '));
+    await page.waitForTimeout(2200);
   }
   throw new Error(`could not move ${label} to position ${index}`);
 }
+/** Live-region text read right after each keyboard drop (latest last). */
+const announced: string[] = [];
 async function restoreOrder(page: Page, original: string[]) {
   for (const [i, label] of original.entries()) await moveTo(page, label, i);
   expect(await order(page), 'menu order restored').toEqual(original);
@@ -239,11 +244,16 @@ test.describe('AP-14 / BS-01 / BS-08 Site Content → public site (restored afte
     }
   });
 
-  test(...tc('TC-AP-14-008', 'keyboard drag: Contact above About; order persists after admin reload; restored'), async ({ browser, page }) => {
+  test(...tc('TC-AP-14-008', 'keyboard drag: Contact above About; order persists after admin reload; restored; the drop is announced', ['TC-AP-20-019']), async ({ browser, page }) => {
     const a = await admin(browser);
     const original = await order(a.page);
     try {
+      announced.length = 0;
       await moveTo(a.page, 'Contact', original.indexOf('About'));
+      evidence(`announced after the keyboard drop: "${announced.at(-1) ?? '(nothing)'}"`);
+      expect.soft(announced.at(-1) ?? '', 'keyboard reorder result announced to screen readers (live region)').toMatch(/drop|moved|position|over/i);
+      // Observed 2026-12-07: "Draggable item <uuid> was dropped over droppable area <uuid>" (ids, not page names).
+      expect.soft(announced.at(-1) ?? '', 'announcement names the moved page').toContain('Contact');
       const now = await order(a.page);
       expect(now.indexOf('Contact'), 'admin order persisted').toBeLessThan(now.indexOf('About'));
       const nav = await publicNav(page);

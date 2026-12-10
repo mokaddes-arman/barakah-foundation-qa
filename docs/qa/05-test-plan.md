@@ -18,7 +18,7 @@ Define the scope, approach, resources, schedule and criteria for verifying that 
 | Coverage gap review | [06-coverage-gap-analysis.md](06-coverage-gap-analysis.md) |
 | User flows | [02-user-flows.md](02-user-flows.md) |
 | User stories | [03-user-stories.md](03-user-stories.md) |
-| Test cases | [04-test-cases/](04-test-cases/): 932 cases (Base 221 · Donor 191 · Admin 289 · Org 231; 358 P1) |
+| Test cases | [04-test-cases/](04-test-cases/): 972 cases (Base 222 · Donor 212 · Admin 305 · Org 233; 371 P1) |
 | Project notes / findings log | [../../NOTES.md](../../NOTES.md) |
 
 ## 3. Scope

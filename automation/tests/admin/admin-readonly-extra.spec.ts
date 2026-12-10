@@ -1,8 +1,10 @@
-import { request as pwRequest } from '@playwright/test';
+import { request as pwRequest, type Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ORG_STATE } from '../../src/config/paths';
-import { AdminLoginPage, AdminPage, adminSession, AuditTrailPage, ContentEditPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
+import {
+  AdminLoginPage, AdminPage, adminSession, AuditTrailPage, ContentEditPage, DistributionsPage, DonationsPage, fundBalances, money, RecipientsPage, type LedgerRow,
+} from '../../src/pages/admin/AdminPages';
 
 /** Admin checks that change nothing (daily). Sign-in cases use the QA admin, never ADMIN_USER. */
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });
@@ -21,6 +23,33 @@ function parseCsv(text: string): string[][] {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows.filter(r => r.some(c => c !== ''));
 }
+
+/** One row of "Verified fund activity" on /admin/funds (amount is negative for debits). */
+interface ActivityRow { date: string; fund: string; type: string; ref: string; amount: number; href: string }
+/**
+ * Every verified-activity row (all pages, 25 per page). Pages are opened by URL (`?page=N`): the "Next" link is a
+ * client-side navigation, and reading the table right after clicking it re-read page 1 (duplicates, 2026-12-10).
+ */
+async function verifiedActivity(page: Page): Promise<ActivityRow[]> {
+  const out: ActivityRow[] = [];
+  for (let n = 1; n <= 20; n++) {
+    await page.goto(`/admin/funds?page=${n}`); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    const table = page.locator('main table').filter({ has: page.locator('th', { hasText: 'Reference' }) }).first();
+    out.push(...await table.locator('tbody tr').evaluateAll(rs => rs.map(r => {
+      const c = [...(r as HTMLTableRowElement).cells].map(x => (x.textContent ?? '').replace(/\s+/g, ' ').trim());
+      const amt = c[4] ?? '';
+      return {
+        date: c[0], fund: c[1], type: c[2], ref: c[3], href: r.querySelector('a')?.getAttribute('href') ?? '',
+        amount: (/[−-]/.test(amt) ? -1 : 1) * (Number(amt.replace(/[^\d.]/g, '')) || 0),
+      };
+    })));
+    const m = (await page.locator('main').innerText()).match(/Showing (\d+)–(\d+) of (\d+)/);
+    if (m && Number(m[1]) !== (n - 1) * 25 + 1) throw new Error(`/admin/funds?page=${n} shows "${m[0]}"`);
+    if (!m || Number(m[2]) >= Number(m[3])) break;
+  }
+  return out;
+}
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 test.describe('AP admin read-only extras', () => {
   test(...tc('TC-AP-01-016', 'QA admin: one failed sign-in, one good sign-in, sign-out'), async ({ browser, audit }) => {
@@ -172,5 +201,64 @@ test.describe('AP admin read-only extras', () => {
       if (got !== want) diffs.push(`${path}: differs`);
     }
     expect(diffs).toEqual([]);
+  });
+
+  test(...tc('TC-AP-05-004', 'every credit row checked against its gift: payment event present, gift not Pending, same credited amount'), async ({ page }) => {
+    test.setTimeout(300_000);
+    const rows = await verifiedActivity(page);
+    const ledger = new Map<string, LedgerRow>((await new DonationsPage(page).allRows()).map(r => [r.id, r]));
+    const credits = rows.filter(r => r.type === 'Donation credit');
+    const pending = [...ledger.values()].filter(r => /Pending|Failed/i.test(r.status)).map(r => r.id);
+    evidence(`activity rows ${rows.length} (credits ${credits.length}); ledger gifts ${ledger.size}, Pending/Failed ${pending.length}`);
+    expect(pending.length, 'precondition: at least one Pending gift in the ledger').toBeGreaterThan(0);
+    expect(rows.filter(r => pending.includes(r.ref)).map(r => `${r.type} ${r.ref}`), 'Pending/failed gifts listed in verified activity').toEqual([]);
+    expect(rows.filter(r => !/^(Donation credit|Confirmed refund debit)$/.test(r.type)).map(r => r.type), 'unexpected row types').toEqual([]);
+    const seen = new Set<string>();
+    for (const r of credits) {
+      if (seen.has(r.ref)) { expect.soft(r.ref, 'gift credited twice').toBe(''); continue; }
+      seen.add(r.ref);
+      expect.soft(ledger.get(r.ref)?.status ?? 'not in ledger', `${r.ref} ledger status`).not.toMatch(/Pending|Failed|not in ledger/i);
+      await page.goto(r.href); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+      await page.getByText('Payment events').first().waitFor({ timeout: 30_000 }).catch(() => undefined);
+      const t = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+      expect.soft(t.slice(t.indexOf('Payment events')), `${r.ref}: payment event that credited the fund`).toMatch(/payment\.succeeded credited/);
+      expect.soft(money(t.match(/Credited to fund (\$[\d,.]+)/)?.[1]), `${r.ref}: activity amount = credited to fund`).toBeCloseTo(r.amount, 2);
+    }
+    for (const r of rows.filter(x => x.type === 'Confirmed refund debit')) {
+      expect.soft(seen.has(r.ref), `${r.ref}: debit has a matching credit`).toBe(true);
+      expect.soft(credits.find(c => c.ref === r.ref)?.amount ?? 0, `${r.ref}: debit = the credited amount`).toBeCloseTo(-r.amount, 2);
+    }
+  });
+
+  test(...tc('TC-AP-05-012', 'per fund: card = verified credits − confirmed refund debits − distributions; Zakat rows only for Zakat gifts'), async ({ page }) => {
+    test.setTimeout(240_000);
+    const cards = await fundBalances(page);
+    const rows = await verifiedActivity(page);
+    const ledger = new Map<string, LedgerRow>((await new DonationsPage(page).allRows()).map(r => [r.id, r]));
+    const d = new DistributionsPage(page); await d.open();
+    const names = Object.keys(cards).sort((a, b) => b.length - a.length);
+    const distBy: Record<string, number> = {};
+    for (const r of await d.rows()) {
+      const f = names.find(n => r.fundPurpose.startsWith(n));
+      expect.soft(f, `fund of ${r.id} ("${r.fundPurpose.slice(0, 40)}")`).toBeTruthy();
+      if (f) distBy[f] = round2((distBy[f] ?? 0) + money(r.amount));
+    }
+    const lines: string[] = [];
+    for (const f of names) {
+      const credits = round2(rows.filter(r => r.fund === f && r.amount > 0).reduce((t, r) => t + r.amount, 0));
+      const debits = round2(-rows.filter(r => r.fund === f && r.amount < 0).reduce((t, r) => t + r.amount, 0));
+      const out = distBy[f] ?? 0;
+      if (credits || debits || out || cards[f]) lines.push(`${f}: card $${cards[f].toFixed(2)} vs ${credits} − ${debits} − ${out}`);
+      expect.soft(cards[f], `${f}: card = credits − refund debits − distributions (${credits} − ${debits} − ${out})`).toBeCloseTo(round2(credits - debits - out), 2);
+    }
+    evidence(lines.join(' | '));
+    expect(rows.filter(r => !names.includes(r.fund)).map(r => r.fund), 'activity rows for an unknown fund').toEqual([]);
+    // Restricted separation: a Zakat-fund row only for Zakat gifts, and every row sits in its gift's own fund.
+    for (const r of rows) {
+      const g = ledger.get(r.ref);
+      if (!g) { expect.soft(r.ref, 'activity reference not found in the ledger').toBe(''); continue; }
+      expect.soft(r.fund === 'Zakat', `${r.ref} (${g.fund}, Zakat ${g.zakat}) listed under ${r.fund}`).toBe(g.fund === 'Zakat' || g.zakat === 'Yes');
+      expect.soft(r.fund, `${r.ref}: activity fund = gift fund`).toBe(g.fund);
+    }
   });
 });

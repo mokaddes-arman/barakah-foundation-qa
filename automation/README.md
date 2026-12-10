@@ -25,11 +25,13 @@ npx playwright install chromium
 
 Credentials are read from the workspace `.env` (one level up, `KEY:value` format). Real environment variables override the file, which is useful in CI. The suite needs `BASE_URL`, `ADMIN_USER`, `ADMIN_PASSWORD`, `QA_ADMIN_USER`, `ORG_EMAIL`, `ORG_PASSWORD` and `ORG_LEGAL_NAME`. Values are never printed, and the reporter scrubs them from error text.
 
+**MFA on the shared Super Admin (NOTES O2).** Setup, TC-AP-01-001 and the seed script sign in as `ADMIN_USER` through `signInAdmin()`, which answers the "Check your authenticator" step when it appears. Before (or right after) turning on MFA for `ADMIN_USER` in Admin → Security, save the **setup key** shown there (base32, shown once) as `ADMIN_TOTP_SECRET` in `.env` and as a GitHub repository secret. Without it, setup stops with "asks for an MFA code: add ADMIN_TOTP_SECRET". `QA_ADMIN_USER` can't stand in for it: the security job locks that account on purpose.
+
 ## Running
 
 ```bash
 npm test                 # everything (≈7 min, 3 workers)
-npm run test:public      # one project: public | api | donor | org | admin
+npm run test:public      # one project: public | api | donor (+ donor-portal) | org | admin
 npm run test:smoke       # P1 cases only
 npm run test:security    # lockout / rate-limit checks only (≈35 min, locks QA accounts; never alongside other runs)
 npm run test:org-write   # WEEKLY record-creating org flows: registers one "QA Reg <date>" org, walks its lifecycle, closes it
@@ -50,7 +52,7 @@ OPEN_DASHBOARD=0 npm test                      # don't open the browser at the e
 ## Layout
 
 ```
-playwright.config.ts        projects: setup → public, api, donor, org, admin
+playwright.config.ts        projects: setup → public, api, donor, donor-portal, org, admin
 src/config/                 env loader (.env), paths
 src/pages/                  Page Object Model
   BasePage.ts               open(), h1, main, skip link, meta helpers, PasswordField
@@ -87,6 +89,7 @@ test(...tc('TC-OP-09-001'), async ({ orgMessages }) => {
 - **Weekly write flows** (`tests/org-write`, project `org-write`, `QA_ORG_WRITE=1`): one new org per run; `src/support/global-teardown.ts` makes sure it ends **Closed**. Use global teardown, not a file-level `afterAll`, for end-of-run clean-up: Playwright runs `afterAll` whenever a worker restarts after a failure.
 - The weekly project also runs `tests/weekly/` (public site): Stripe Checkout sessions (each leaves one unpaid "Pending" ledger row), contact submissions (throttle-aware, rows deleted afterwards) and chat conversations (paid model calls, ~9 per run).
 - Stripe payments (owner decision 2026-12-03): `tests/weekly/payments.spec.ts` pays $1 sandbox sessions with Stripe **test cards through the hosted form** (`StripeCheckout.payWithCard`, `answer3ds`), on the alias `+pay@`, and checks results **on the site** (ledger, gift detail, funds, overview, audit). It refuses live sessions and stops if Stripe shows a CAPTCHA or hides the form (never bypassed). Teardown full-refunds every confirmed gift of the automation aliases (`refundQaGifts`) and cancels their test subscriptions. Shared state between its tests lives in a per-run temp file (Playwright restarts the worker after a failure).
+- Fund distributions (owner decision 2026-12-07, "weekly $0.01 + QA float"): `tests/weekly/distributions.spec.ts` records **one** $0.01 Education distribution per run to **QA Test Organization (RO-3E03AEEA) only**, lets QA Org A confirm receipt, and checks balances, audit, isolation and the org view. Distributions **cannot be deleted**, so the money comes from a **QA float** (`src/data/float.ts`: Education $2, Zakat $1) that teardown's `refundQaGifts(…, QA_FLOAT)` never refunds (it skips a gift when refunding it would take its fund below the float). Every other case is a refused probe (captured request, aborted, replayed altered, purpose "QA <stamp> probe …"). If the float runs out, TC-AP-05-007 skips with "QA float exhausted": top it up with one $1 sandbox Education gift on a QA alias. Never select the real partner RO-480641A1.
 - Approving publishes a child on the public site. Since 2026-12-03 (owner decision, reversing 2026-11-30) automation **may approve QA org submissions** labelled "QA TEST PROFILE" so approval-dependent cases can pass. Never the real child `SP-62D428DF` or anything from the partner org `RO-480641A1`.
 - Stripe: `STRIPE_SECRET_KEY` is a **sandbox** key (`sk_test_`) of the site's own Stripe account; never print it. `src/utils/stripe.ts` refuses any other key and only reads (sessions, line items, webhook endpoints, events) or **expires** open test sessions. `tests/weekly/stripe-sandbox.spec.ts` (skipped without the key) opens $1 sessions on the `+stripe@` alias, checks what the site sent Stripe and expires them; teardown expires any open session of the `+checkout@`/`+formula@`/`+stripe@` aliases. In CI add `STRIPE_SECRET_KEY` as a repository secret.
 - Org-portal sessions end ~30 min after sign-in (NOTES O26): keep org work within 30 min of setup, or sign in fresh.
@@ -98,7 +101,7 @@ test(...tc('TC-OP-09-001'), async ({ orgMessages }) => {
 
 ## Safety rules (the site holds real records)
 
-- Use only the QA accounts (`ORG_*`, `QA_ADMIN_*`). Never touch the real partner org `RO-480641A1`, child `SP-62D428DF` or real donors.
+- Use only the QA accounts (`ORG_*`, `QA_ADMIN_*`, `DONOR_*`). Never touch the real partner org `RO-480641A1`, child `SP-62D428DF` or real donors.
 - **Never send a wrong password for `ADMIN_USER`.** 8 failures in 15 minutes lock the shared Super Admin. Negative admin-login tests use `QA_ADMIN_USER` (one attempt per run) or non-existent usernames.
 - No lockout or rate-limit loops in the regression projects. They live in the opt-in `security` project (`npm run test:security`, or `QA_SECURITY=1`), which CI runs as a separate job after the regression job. It locks `QA_ADMIN_USER` and throttles `ORG_EMAIL` for about 15 minutes, so never run it while another run is in progress.
 - Validation tests that submit forms use `qa-validation@example.com`, a non-deliverable address, in case a rule isn't enforced.
@@ -106,4 +109,11 @@ test(...tc('TC-OP-09-001'), async ({ orgMessages }) => {
 
 ## Not automated yet (manual or needs data)
 
-Webhook idempotency/resend (Stripe Dashboard only), test-clock renewals, receipt email content, email-dependent flows (until SMTP is verified), signed-in donor pages (needs a verified donor), and ledger writes (refunds, distributions, fund transfers). Role visibility and the RBAC server-action replay (TC-AP-18-001…009) are automated with the seeded `QA_ROLE_*` users. The **Coverage** sheet lists every case and whether it's automated.
+Webhook idempotency/resend (Stripe Dashboard only), test-clock renewals, receipt email content, email-dependent flows (until SMTP is verified), and ledger writes (refunds, distributions, fund transfers). Role visibility and the RBAC server-action replay (TC-AP-18-001…009) are automated with the seeded `QA_ROLE_*` users. The **Coverage** sheet lists every case and whether it's automated.
+
+### Donor portal (signed in)
+
+The QA donor (`DONOR_EMAIL`, D-35390) was verified by the owner on 2026-12-08. The setup project signs it in and saves `.auth/donor.json` (`DONOR_STATE`). If that sign-in fails, it saves an empty state, so admin/org runs are never blocked, and the donor specs skip with "Blocked: QA donor not signed in".
+- `donor-portal` (daily, read-only): `tests/donor/donor-portal.spec.ts`. The logged-out auth pages stay in the `donor` project.
+- `tests/weekly/donor-writes.spec.ts` (org-write project): ticket round trip, profile, preferences and a password change. Each change is restored. The password test runs last; it writes a recovery file (`<tmp>/barakah-donor-password-recovery.json`) before changing anything, puts the password back through `POST /api/auth/change-password`, and re-saves `DONOR_STATE`. If a run dies mid-way, the next run restores the password first.
+- Payments, recurring pause/cancel and refunds are not automated on this donor, because teardown never refunds its address.

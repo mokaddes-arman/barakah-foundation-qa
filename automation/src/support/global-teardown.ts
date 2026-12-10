@@ -5,7 +5,8 @@ import { chromium } from '@playwright/test';
 import { env } from '../config/env';
 import { hasStripeSandbox, isAutomationAlias, stripe } from '../utils/stripe';
 import { ADMIN_STATE } from '../config/paths';
-import { refundQaGifts, deactivateProbeSponsorships, declineProbeProfileChange, RecipientDetailPage, restoreQaChild, retireProbeBeneficiaries, RecipientsPage, resolveProbeTickets, returnProbeSubmissions, returnProbeUpdates, reviewProbeDocuments } from '../pages/admin/AdminPages';
+import { QA_FLOAT } from '../data/float';
+import { clickAndSave, donationDetail, RefundForm, refundQaGifts, deactivateProbeSponsorships, declineProbeProfileChange, RecipientDetailPage, restoreQaChild, retireProbeBeneficiaries, RecipientsPage, resolveProbeTickets, returnProbeSubmissions, returnProbeUpdates, reviewProbeDocuments } from '../pages/admin/AdminPages';
 
 /**
  * Runs once after the whole run. Safety net for the weekly org-write project:
@@ -44,6 +45,31 @@ export default async function globalTeardown() {
         await page.waitForTimeout(2000);
         console.log('[teardown] deleted a leftover custom-code snippet');
       }
+    });
+    // Also safety-critical: children published by tests/weekly/submission-lifecycle.spec.ts (story marker
+    // "[lifecycle-<stamp>]"). Their beneficiaries are found by opening each QA Test Organization record that is not yet
+    // rejected (the list doesn't show the story); the beneficiaries are retired, then their sponsorships → inactive
+    // (never public). Still-pending lifecycle submissions are returned.
+    await step('lifecycle children', async () => {
+      const mark = `[lifecycle-${stamp}]`;
+      await page.goto('/admin/beneficiaries'); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+      const rows = await page.locator('main tbody tr').evaluateAll(trs => trs.map(tr => ({
+        text: (tr as HTMLElement).innerText.replace(/\s+/g, ' '), href: tr.querySelector('a[href^="/admin/beneficiaries/"]')?.getAttribute('href') || '' })));
+      const candidates = rows.filter(r => r.href && r.text.includes('QA Test Organization') && !/ Rejected /.test(r.text) && !/SP-62D428DF|SP-36F302C6/.test(r.text));
+      const bns: string[] = [];
+      for (const r of candidates) {
+        await page.goto(r.href); await page.waitForLoadState('load');
+        await page.getByText('Public story').first().waitFor({ timeout: 20_000 }).catch(() => undefined); // detail streams in
+        if ((await page.locator('main').innerText()).includes(mark)) bns.push(r.text.match(/BN-[0-9A-F]{8}/)?.[0] ?? '');
+      }
+      const ids = bns.filter(Boolean);
+      // Retire first: a retired beneficiary's sponsorship is listed under "Needs review" with its BN (under "Active &
+      // awaiting" only the SP-… and no Status cell), which is what deactivateProbeSponsorships() reads.
+      // Exact BN IDs only: an empty pattern would match every beneficiary.
+      const retired = ids.length ? await retireProbeBeneficiaries(page, new RegExp(ids.join('|'))) : { changed: 0 };
+      const sps = ids.length ? await deactivateProbeSponsorships(page, ids) : 0;
+      const subs = await returnProbeSubmissions(page, env.ORG_LEGAL_NAME, mark);
+      console.log(`[teardown] lifecycle: beneficiaries ${ids.join(', ') || '-'} (${retired.changed} retired), sponsorships set inactive: ${sps}, submissions returned: ${subs.join(', ') || '-'}`);
     });
     // Temporary admin users from this run (qa_tmp_, qa_tmpx_, qa_tmpm_ (MFA), qa_short_ + <short>) → soft delete; Finance → default.
     await step('temporary admin users', async () => {
@@ -127,14 +153,61 @@ export default async function globalTeardown() {
     });
     // Sandbox payments (tests/weekly/payments.spec.ts): full-refund every confirmed gift of the automation aliases
     // through the admin ledger, so QA money doesn't pile up in fund balances. Other donors are never touched.
+    // QA_FLOAT is kept unrefunded: it pays the weekly $0.01 QA distributions and backs the Zakat refusal probes.
+    // QA_SKIP_REFUNDS=1: dev runs of other specs must not refund a gift that a parallel payments run is still checking.
+    // QA donor gifts of tests/weekly/donor-payments.spec.ts (owner decision 2026-12-09): only the DNs and subscriptions
+    // that spec listed in its per-run state file. Runs even with QA_SKIP_REFUNDS=1 (it touches nothing else).
+    // Never DN-42362 (keeps the QA donor's Enhanced access); never gifts of kind 'refundfail' (their refund always fails).
+    // Gifts the site has not credited yet (e.g. the Stripe webhook was not acknowledged, NOTES 2026-12-09) cannot be
+    // refunded yet: they are carried over in barakah-donor-payments-carry.json and retried by every later teardown.
+    await step('QA donor run gifts', async () => {
+      type G = { dn: string; kind: string; session?: string; sub?: string; sps?: string; since?: number };
+      const file = path.join(os.tmpdir(), `barakah-donor-payments-${runId}.json`);
+      const carryFile = path.join(os.tmpdir(), 'barakah-donor-payments-carry.json');
+      const carried = (fs.existsSync(carryFile) ? JSON.parse(fs.readFileSync(carryFile, 'utf8')) : []) as G[];
+      const run = (fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { gifts?: G[] }).gifts ?? [] : []);
+      const gifts = [...carried, ...run.filter(g => !carried.some(c => c.dn === g.dn))]
+        .filter(g => /^DN-\w+$/.test(g.dn) && g.dn !== 'DN-42362');
+      if (!gifts.length) return;
+      const sps = run.map(g => g.sps).filter((x): x is string => !!x);
+      if (sps.length) console.log(`[teardown] QA donor run sponsorships set inactive: ${await deactivateProbeSponsorships(page, sps)}`);
+      const done: string[] = []; const keep: G[] = []; const expired: string[] = [];
+      const fresh = (g: G) => Date.now() - (g.since ?? Date.now()) < 7 * 86400_000;
+      const carry = (g: G) => { if (fresh(g)) keep.push({ ...g, since: g.since ?? Date.now() }); };
+      for (const g of gifts.filter(x => x.kind !== 'refundfail')) {
+        const d = await donationDetail(page, g.dn);
+        if (!d) { carry(g); continue; }
+        if (!/No refund rows/.test(d.refunds)) continue; // refunded (by a test or an earlier teardown)
+        if (d.credited <= 0) {
+          // Not credited: an unpaid session never settles (expire it if open); a paid one is carried over for 7 days.
+          const ss = g.session && hasStripeSandbox() ? await stripe.session(g.session).catch(() => null) : null;
+          if (ss?.status === 'open') { await stripe.expire(ss.id).catch(() => undefined); expired.push(g.dn); }
+          if (!ss || ss.payment_status === 'paid') carry(g);
+          continue;
+        }
+        const f = new RefundForm(page); await f.open();
+        if (!(await f.options()).some(o => o.label.startsWith(g.dn + ' '))) { carry(g); continue; }
+        await f.fill(g.dn, `QA ${stamp} teardown refund (donor-payments safety net)`);
+        await clickAndSave(page, f.submit);
+        done.push(g.dn);
+      }
+      // Parallel runs share the carry file: keep entries another teardown added meanwhile.
+      const now = (fs.existsSync(carryFile) ? JSON.parse(fs.readFileSync(carryFile, 'utf8')) : []) as G[];
+      const seen = new Set(gifts.map(g => g.dn));
+      fs.writeFileSync(carryFile, JSON.stringify([...now.filter(g => !seen.has(g.dn)), ...keep]));
+      const subs: string[] = [];
+      if (hasStripeSandbox()) for (const g of run) if (g.sub) subs.push(`${g.sub.slice(0, 12)}…:${await stripe.cancelSubscription(g.sub).catch(e => String(e.message).slice(0, 60))}`);
+      console.log(`[teardown] QA donor run gifts refunded: ${done.join(', ') || '-'}; not credited yet, carried over: ${keep.map(g => g.dn).join(', ') || '-'}; sessions expired: ${expired.join(', ') || '-'}; subscriptions: ${subs.join(', ') || '-'}`);
+    });
     await step('QA sandbox gifts refunded', async () => {
-      const done = await refundQaGifts(page, isAutomationAlias, `QA ${stamp} teardown refund (sandbox test gift)`);
-      console.log(`[teardown] QA gifts refunded: ${done.join(', ') || '-'}`);
+      if (process.env.QA_SKIP_REFUNDS === '1') { console.log('[teardown] QA gift refunds skipped (QA_SKIP_REFUNDS=1)'); return; }
+      const r = await refundQaGifts(page, isAutomationAlias, `QA ${stamp} teardown refund (sandbox test gift)`, QA_FLOAT);
+      console.log(`[teardown] QA gifts refunded: ${r.refunded.join(', ') || '-'}; kept as QA float: ${r.kept.join(', ') || '-'}`);
     });
     // The Stripe key is used only for what the site can't do: cancel the run's test subscriptions (no admin cancel,
     // the QA donor can't sign in yet) and expire open Checkout sessions of the automation aliases.
     await step('QA Stripe subscriptions and sessions', async () => {
-      if (!hasStripeSandbox()) return;
+      if (!hasStripeSandbox() || process.env.QA_SKIP_REFUNDS === '1') return;
       const subs = await stripe.cancelSubscriptions(isAutomationAlias);
       const open = (await stripe.sessionsSince(Date.now() / 1000 - 2 * 86400))
         .filter(x => x.status === 'open' && !x.livemode && isAutomationAlias(x.customer_details?.email ?? x.customer_email ?? ''));
@@ -146,5 +219,9 @@ export default async function globalTeardown() {
     await browser.close();
     fs.rmSync(stateFile, { force: true });
     fs.rmSync(path.join(os.tmpdir(), `barakah-payments-${runId}.json`), { force: true });
+    fs.rmSync(path.join(os.tmpdir(), `barakah-distributions-${runId}.json`), { force: true });
+    fs.rmSync(path.join(os.tmpdir(), `barakah-donate-guest-${runId}.json`), { force: true });
+    if (!failed.includes('QA donor run gifts')) fs.rmSync(path.join(os.tmpdir(), `barakah-donor-payments-${runId}.json`), { force: true });
+    fs.rmSync(path.join(os.tmpdir(), `barakah-lifecycle-${runId}.json`), { force: true });
   }
 }

@@ -70,9 +70,11 @@ test.describe('BS-03 Sponsor a Child: safeguarding of the public profile', () =>
 
   test(...tc('TC-BS-03-018'), async ({ page, sponsor }) => {
     await sponsor.open();
-    const ids = await sponsor.profileHeadings().allInnerTexts();
-    test.skip(ids.length === 0, 'No published child photo to inspect');
-    const res = await page.request.get(new ChildProfilePage(page, ids[0].trim()).photoUrl());
+    // Only children with a photo link one (others answer 404 at /photo). Never the real child SP-62D428DF (CLAUDE.md).
+    const html = await page.content();
+    const ids = [...new Set([...html.matchAll(/\/sponsor-a-child\/(SP-[0-9A-Z]{8})\/photo/g)].map(m => m[1]))].filter(id => id !== 'SP-62D428DF');
+    test.skip(ids.length === 0, 'No published QA child photo to inspect');
+    const res = await page.request.get(new ChildProfilePage(page, ids[0]).photoUrl());
     expect(res.status()).toBe(200);
     const buf = await res.body();
     expect(buf.includes(Buffer.from('Exif')), 'EXIF block present in the public photo').toBe(false);

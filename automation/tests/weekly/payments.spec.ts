@@ -5,7 +5,8 @@ import type { Browser, Page } from '@playwright/test';
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
-import { openCheckout, type CheckoutOptions, type StripeCheckout } from '../../src/pages/public/StripeCheckout';
+import { openCheckout, StripeCheckout, type CheckoutOptions } from '../../src/pages/public/StripeCheckout';
+import { DonatePage } from '../../src/pages/public/PublicPages';
 import {
   AdminPage, DonationsPage, RefundForm, donationDetail, fundBalances, money, reconciliationRow, type DonationDetail,
 } from '../../src/pages/admin/AdminPages';
@@ -331,12 +332,110 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
     await a.close();
   });
 
+  test(...tc('TC-AP-04-017', 'the 3-D Secure gift of this run: the real refund request replayed twice at once by one admin session (stands in for two admins)'), async ({ browser }) => {
+    test.skip(!gifts.threeDs, 'Blocked: TC-BS-05-033 did not pay its 3-D Secure gift');
+    const a = await adminPage(browser);
+    const d0 = await donationDetail(a.page, gifts.threeDs);
+    test.skip(!d0 || d0.credited <= 0, `Blocked: ${gifts.threeDs} not recorded by the webhook (NOTES O40)`);
+    test.skip(!/No refund rows/.test(d0!.refunds), `Not applicable: ${gifts.threeDs} already has a refund`);
+    const before = await fundBalances(a.page);
+    const f = new RefundForm(a.page); await f.open();
+    await f.fill(gifts.threeDs, `QA ${STAMP} concurrent refund test`);
+    const cap = await captureAction(a.page, '/admin/donations', () => f.submit.click());
+    const res = await Promise.all([replay(a.page.request, cap), replay(a.page.request, cap)]);
+    const bodies = await Promise.all(res.map(r => r.text()));
+    let d = d0!;
+    for (let i = 0; i < 12; i++) { await a.page.waitForTimeout(5000); d = (await donationDetail(a.page, gifts.threeDs))!; if (!/No refund rows/.test(d.refunds)) break; }
+    await a.page.waitForTimeout(10_000); // let a second (wrong) refund land too
+    d = (await donationDetail(a.page, gifts.threeDs))!;
+    const now = await fundBalances(a.page);
+    const refunds = d.refunds.match(/\bre_[A-Za-z0-9]+/g) ?? [];
+    const told = bodies.map(b => b.match(/already (been )?refunded|in progress|not eligible|already/i)?.[0] ?? '-');
+    evidence(`HTTP ${res.map(r => r.status()).join(' + ')}; messages: ${told.join(' | ')}; refund rows ${refunds.length}; ${d0!.fund} ${before[d0!.fund]} → ${now[d0!.fund]} (credited ${d0!.credited})`);
+    expect(refunds.length, 'exactly one Stripe refund row').toBe(1);
+    expect(now[d0!.fund] - before[d0!.fund], 'one fund debit of the credited amount').toBeCloseTo(-d0!.credited, 2);
+    expect.soft(told.some(t => t !== '-'), 'the losing request gets a clear "already refunded / in progress" message').toBe(true);
+    await a.close();
+  });
+
+  test(...tc('TC-AP-18-017', 'the $1 Zakat gift of this run on the +pay@ alias (doc: $100); Overview, Donors, Ledger, Funds; the donor-portal half needs a verified donor'), async ({ browser }) => {
+    test.skip(!gifts.zakat, 'Blocked: TC-BS-05-024 did not pay its Zakat gift');
+    const a = await adminPage(browser);
+    const d = await donationDetail(a.page, gifts.zakat);
+    test.skip(!d || d.credited <= 0, `Blocked: ${gifts.zakat} not recorded by the webhook (NOTES O40)`);
+    const row = await new DonationsPage(a.page).row(gifts.zakat);
+    evidence(`ledger: ${row && [row.gross, row.fund, row.zakat, row.status].join(' | ')}`);
+    expect.soft(row?.gross, 'ledger gross').toBe('$1.00');
+    expect.soft(`${row?.fund} ${row?.zakat}`, 'ledger fund').toMatch(/^Zakat Yes$/);
+    expect.soft(row?.status, 'ledger payment status').toMatch(PAID);
+    expect.soft(d!.credited, 'Zakat credited 100%').toBeCloseTo(1, 2);
+    // Donors: one record for the email, Zakat donor access, the gift on its record.
+    await a.page.goto(`/admin/donors?q=${encodeURIComponent(EMAIL())}`); await a.page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    const donor = a.page.locator('main table tbody tr').filter({ hasText: new RegExp(EMAIL().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
+    const donorText = (await donor.first().innerText().catch(() => '')).replace(/\s+/g, ' ').replace(/\S+@\S+/, '<alias>');
+    evidence(`donor rows ${await donor.count()}: ${donorText}`);
+    expect.soft(await donor.count(), 'one donor record for the email').toBe(1);
+    expect.soft(donorText, 'enhanced impact access as a Zakat donor').toMatch(/Zakat donor/i);
+    if (await donor.count()) {
+      await a.page.goto((await donor.first().getByRole('link', { name: 'View' }).getAttribute('href'))!); await a.page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+      expect.soft((await a.page.locator('main').innerText()).replace(/\s+/g, ' '), 'gift on the donor record').toMatch(new RegExp(`${gifts.zakat} \\$1\\.00 Zakat Yes`));
+    }
+    // Funds: verified credit of $1.00 to Zakat.
+    await fundBalances(a.page);
+    const funds = (await a.page.locator('main').innerText()).replace(/\s+/g, ' ');
+    expect.soft(funds, 'verified Zakat credit of $1.00').toMatch(new RegExp(`Zakat Donation credit ${gifts.zakat} \\$1\\.00`));
+    // Overview: counts the gift (gross this month) and the Zakat donor.
+    const o = new AdminPage(a.page, '/admin'); await o.open();
+    const ov = await o.bodyText();
+    evidence(`overview: ${ov.match(/Gross gifts this month \$[\d,.]+/)?.[0]}; ${ov.match(/Donors \d+ \d+ with enhanced impact access/)?.[0]}`);
+    expect.soft(money(ov.match(/Gross gifts this month (\$[\d,.]+)/)?.[1]), 'Overview gross includes the gift').toBeGreaterThanOrEqual(1);
+    expect(Number(ov.match(/Donors \d+ (\d+) with enhanced impact access/)?.[1] ?? 0), 'Overview counts an enhanced-access donor').toBeGreaterThanOrEqual(1);
+    await a.close();
+  });
+
   test(...tc('TC-AP-18-010', 'chain for this run’s recorded $1 gift: ledger, balance, verified activity, audit (portal half needs a verified donor)'), async ({ browser }) => {
     test.skip(!gifts.refundRequest, 'Blocked: TC-AP-04-008 did not refund');
     const a = await adminPage(browser);
     const row = await new DonationsPage(a.page).row(refundable());
     evidence(`ledger: ${row?.status} | ${row?.receipt}`);
     expect(row?.status, 'ledger shows refunded').toMatch(/refund/i);
+    await a.close();
+  });
+});
+
+test.describe('BS-03 Sponsor a specific child (Checkout opened, never paid)', () => {
+  // Paying would start a real sponsorship of the public QA child (its status would change), so this stops at Checkout
+  // and checks the child preference on Checkout and on the admin gift record.
+  test(...tc('TC-BS-03-011', `public QA child ${process.env.QA_CHILD_SP_ID || 'SP-36F302C6'}: list card → profile → Sponsor Monthly → Checkout (not paid); admin gift record carries the child`), async ({ page, browser }) => {
+    const sp = process.env.QA_CHILD_SP_ID || 'SP-36F302C6';
+    await page.goto('/sponsor-a-child'); await page.waitForLoadState('load');
+    const card = page.locator('main a[href*="' + sp + '"]').first();
+    await expect(card, `${sp} listed with a link`).toBeVisible();
+    await card.click(); await page.waitForLoadState('load');
+    if (!/\/donate/.test(page.url())) {
+      await expect(page).toHaveURL(new RegExp(`/sponsor-a-child/${sp}`));
+      await page.locator(`main a[href*="child=${sp}"][href*="frequency=Monthly"]`).first().click();
+    }
+    await page.waitForURL(/\/donate\?/);
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    expect(await page.locator('input[name="child"]').inputValue(), 'donate form carries the child').toBe(sp);
+    let dn = '';
+    page.on('request', r => { dn ||= r.url().match(/[?&]donation=(DN-\w+)/)?.[1] ?? ''; });
+    const d = new DonatePage(page);
+    await d.fillDonor('QA Weekly Pay', EMAIL());
+    await d.pay.click();
+    const s = new StripeCheckout(page); await s.waitUntilLoaded();
+    dn ||= (await s.cancelUrl())?.match(/[?&]donation=(DN-\w+)/)?.[1] ?? '';
+    const summary = await s.summaryText();
+    evidence(`${dn}: Checkout "${summary.slice(0, 160)}"`);
+    expect(s.isTestMode()).toBe(true);
+    expect(summary, 'Checkout line item names the child').toContain(sp);
+    const a = await adminPage(browser);
+    const detail = await donationDetail(a.page, dn);
+    const link = detail?.text.match(/Sponsorship link (.{0,60})/)?.[1] ?? '';
+    const row = await new DonationsPage(a.page).row(dn);
+    evidence(`admin: Sponsorship column "${row?.sponsorship}", detail "Sponsorship link ${link.slice(0, 40)}"`);
+    expect(`${row?.sponsorship} ${detail?.text ?? ''}`, 'admin gift record carries the child').toContain(sp);
     await a.close();
   });
 });

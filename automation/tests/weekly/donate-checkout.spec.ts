@@ -1,11 +1,15 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import type { APIResponse, Page } from '@playwright/test';
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { DonatePage } from '../../src/pages/public/PublicPages';
 import { StripeCheckout, openCheckout, type CheckoutOptions } from '../../src/pages/public/StripeCheckout';
-import { AdminPage, DonationsPage, money } from '../../src/pages/admin/AdminPages';
+import { AdminPage, DonationsPage, countedThisMonth, donationDetail, money, overviewGross } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField, dropField, type CapturedAction } from '../../src/utils/multipart';
+import { hasStripeSandbox, stripe } from '../../src/utils/stripe';
 
 /**
  * WEEKLY: donate flows that open a Stripe test-mode Checkout session. Each opened session leaves one unpaid
@@ -73,9 +77,11 @@ test.describe('BS-05 To Stripe Checkout (test mode, never paid)', () => {
     const l = new DonationsPage(a); await l.open();
     const newest = (await l.bodyRows().first().innerText()).replace(/\s+/g, ' ');
     evidence(`newest ledger row: ${newest.slice(0, 120)}`);
-    expect(newest, 'abandoned gift is not marked paid').not.toMatch(/\b(Completed|Confirmed|Paid|Succeeded)\b/i);
-    const o = new AdminPage(a, '/admin'); await o.open();
-    expect((await o.bodyText()).match(/Gross gifts this month \$([\d,.]+)/)?.[1], 'Overview gross unchanged').toBe('0.00');
+    // Paid gifts show "Sent" (O41), so the abandoned gift must still read Pending.
+    expect(newest, 'abandoned gift is not marked paid').toMatch(/\bPending\b/);
+    const counted = countedThisMonth(await l.allRows());
+    const expected = counted.reduce((t, r) => t + money(r.gross), 0);
+    expect(await overviewGross(a), 'Overview gross = paid gifts this month (the abandoned gift not counted)').toBeCloseTo(expected, 2);
     await ctx.close();
   });
 
@@ -142,6 +148,86 @@ test.describe('BS-05 To Stripe Checkout (test mode, never paid)', () => {
     });
     await toCheckout(page, { amount: '1', name });
     expect(leaks).toEqual([]);
+  });
+});
+
+/**
+ * One unpaid Checkout carries every optional field (anonymous, in honor, in memory, comments) on the fixed QA alias
+ * +guest@ (no portal account). The DN-… is kept in a per-run temp file so the follow-up tests survive a worker restart.
+ */
+const GUEST_STATE = path.join(os.tmpdir(), `barakah-donate-guest-${process.env.QA_RUN_ID || 'local'}.json`);
+const guestEmail = () => env.ORG_EMAIL.replace(/\+[^@]*@/, '+guest@');
+const RUN = (process.env.QA_RUN_ID || 'local').replace(/\D/g, '').slice(0, 12);
+const EXTRAS = { honor: `QA Honor ${RUN}`, memory: `QA Memory ${RUN}`, comments: `QA comment ${RUN}` };
+const guestGift = (): { dn?: string } => (fs.existsSync(GUEST_STATE) ? JSON.parse(fs.readFileSync(GUEST_STATE, 'utf8')) : {});
+/** Admin detail text of the run's guest gift (Pending: never paid). */
+async function guestDetail(browser: import('@playwright/test').Browser): Promise<string> {
+  const { dn } = guestGift();
+  test.skip(!dn, 'Blocked: the guest Checkout of TC-BS-05-035 did not open');
+  const ctx = await browser.newContext({ storageState: ADMIN_STATE });
+  const d = await donationDetail(await ctx.newPage(), dn!);
+  await ctx.close();
+  expect(d, `${dn} in the admin ledger`).not.toBeNull();
+  return d!.text;
+}
+
+test.describe('BS-05 Optional gift details and guest donor (unpaid Checkout, admin record)', () => {
+  test(...tc('TC-BS-05-035', 'unpaid Checkout with "Keep my gift anonymous" ticked; admin half (the site has no public donor recognition list)'), async ({ page, browser }) => {
+    const d = new DonatePage(page); await d.open();
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    await d.selectCause('Education');
+    await d.otherAmount.fill('1');
+    await d.fillDonor('QA Weekly Guest', guestEmail());
+    await page.locator('input[name="honor"]').fill(EXTRAS.honor);
+    await page.locator('input[name="memory"]').fill(EXTRAS.memory);
+    await page.locator('textarea[name="comments"]').fill(EXTRAS.comments);
+    await page.locator('label', { has: page.locator('input[name="anonymous"]') }).click();
+    await expect(page.locator('input[name="anonymous"]')).toBeChecked();
+    await d.pay.click();
+    const s = new StripeCheckout(page); await s.waitUntilLoaded();
+    const dn = (await s.cancelUrl())?.match(/[?&]donation=(DN-\w+)/)?.[1] ?? '';
+    expect(dn, 'DN-… in the Checkout back link').toMatch(/^DN-/);
+    fs.writeFileSync(GUEST_STATE, JSON.stringify({ dn, session: s.sessionId() }));
+    const t = await guestDetail(browser);
+    const flag = t.match(/[^.]{0,40}anonymous[^.]{0,40}/i)?.[0] ?? '';
+    evidence(`${dn}: "${flag || '(no anonymous field on the admin record)'}"`);
+    // Observed 2026-12-07: "Donor Anonymous D-… · <email> Anonymous recognition requested on this gift."
+    expect(t, 'admin record marks the gift anonymous').toMatch(/Anonymous recognition requested|Anonymous\s*(Yes|True)/i);
+  });
+
+  test(...tc('TC-BS-05-036', 'admin record of the unpaid TC-BS-05-035 gift (the receipt half needs a paid gift)'), async ({ browser }) => {
+    const t = await guestDetail(browser);
+    // Diagnostic only (the site is the source of truth): did the site pass the fields to its Checkout session?
+    const session = (guestGift() as { session?: string }).session;
+    if (session && hasStripeSandbox()) {
+      const meta = (await stripe.session(session).catch(() => null))?.metadata ?? {};
+      evidence(`Checkout session metadata keys: ${Object.keys(meta).join(', ') || '-'}; carries honor: ${Object.values(meta).includes(EXTRAS.honor)}, memory: ${Object.values(meta).includes(EXTRAS.memory)}, comments: ${Object.values(meta).includes(EXTRAS.comments)}`);
+    }
+    evidence(`admin record shows honor: ${t.includes(EXTRAS.honor)}, memory: ${t.includes(EXTRAS.memory)}`);
+    expect.soft(t, 'In Honor Of stored and shown').toContain(EXTRAS.honor);
+    expect(t, 'In Memory Of stored and shown').toContain(EXTRAS.memory);
+  });
+
+  test(...tc('TC-BS-05-037', 'admin record of the unpaid TC-BS-05-035 gift'), async ({ browser }) => {
+    const t = await guestDetail(browser);
+    expect(t, 'comment shown on the admin record').toContain(EXTRAS.comments);
+  });
+
+  test(...tc('TC-BS-05-040', 'fixed guest alias +guest@ (no portal account): one donor record, linked to every guest gift; portal half needs SMTP'), async ({ browser }) => {
+    const { dn } = guestGift();
+    test.skip(!dn, 'Blocked: the guest Checkout of TC-BS-05-035 did not open');
+    const ctx = await browser.newContext({ storageState: ADMIN_STATE });
+    const a = await ctx.newPage();
+    await a.goto(`/admin/donors?q=${encodeURIComponent(guestEmail())}`); await a.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    const rows = a.locator('main table tbody tr').filter({ hasText: new RegExp(guestEmail().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
+    const n = await rows.count();
+    const row = n ? (await rows.first().innerText()).replace(/\s+/g, ' ').replace(/\S+@\S+/, '<alias>') : '';
+    evidence(`donor rows for the alias: ${n}; ${row}`);
+    expect(n, 'exactly one donor record for the guest email').toBe(1);
+    expect(row, 'gift-only record (no portal login)').toMatch(/No login/i);
+    await a.goto((await rows.first().getByRole('link', { name: 'View' }).getAttribute('href'))!); await a.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    await expect(a.locator('main'), `${dn} listed on the donor record`).toContainText(dn!);
+    await ctx.close();
   });
 });
 
@@ -257,14 +343,12 @@ test.describe('AP-04 Unpaid sessions after this run', () => {
     evidence(`ledger rows now: ${rows.length}`);
     // Every QA Checkout this weekly run opened is unpaid, so none of its rows may be marked paid.
     const runRows = rows.filter(r => /QA Weekly|QA formula/i.test(r.donor) && !/QA Weekly Pay/i.test(r.donor) && r.date === todayLabel());
-    expect(runRows.filter(r => /\b(Completed|Confirmed|Paid|Succeeded)\b/i.test(r.status)), 'abandoned sessions marked paid').toEqual([]);
-    // Overview counts completed gifts only: it must equal the confirmed rows of this month (guided payment runs add some).
-    const month = new Date().toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
-    const year = String(new Date().getUTCFullYear());
-    const confirmed = rows.filter(r => /\b(Completed|Confirmed|Paid|Succeeded)\b/i.test(r.status) && r.date.startsWith(month) && r.date.endsWith(year));
+    // Paid gifts show "Sent" (O41): every unpaid session of this run must still read Pending.
+    expect(runRows.filter(r => !/Pending/i.test(r.status)).map(r => `${r.id} ${r.status}`), 'abandoned sessions marked paid').toEqual([]);
+    // Overview counts paid, unrefunded gifts only: it must equal those rows of this month (payment runs add some).
+    const confirmed = countedThisMonth(rows);
     const expected = confirmed.reduce((t, r) => t + money(r.gross), 0);
-    const o = new AdminPage(page, '/admin'); await o.open();
-    const shown = money((await o.bodyText()).match(/Gross gifts this month (\$[\d,.]+)/)?.[1]);
+    const shown = await overviewGross(page);
     evidence(`Overview gross $${shown.toFixed(2)}; confirmed rows this month ${confirmed.length} = $${expected.toFixed(2)}`);
     expect(shown, 'Overview gross = confirmed gifts this month (pending rows excluded)').toBeCloseTo(expected, 2);
     await ctx.close();

@@ -1,6 +1,6 @@
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
-import { AdminLoginPage } from '../../src/pages/admin/AdminPages';
+import { AdminLoginPage, signInAdmin } from '../../src/pages/admin/AdminPages';
 
 /**
  * Admin login, logged out. Safety rules:
@@ -76,11 +76,10 @@ test.describe('AP-01 Authentication (logged out)', () => {
 test.describe('AP-01 Valid sign-in (fresh session)', () => {
   test(...tc('TC-AP-01-001'), async ({ browser }) => {
     const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
-    const l = new AdminLoginPage(await ctx.newPage());
-    await l.open();
-    await l.signIn(env.ADMIN_USER, env.ADMIN_PASSWORD);
-    await expect(l.page).toHaveURL(/\/admin\/?$/, { timeout: 30_000 });
-    await expect(l.page.locator('h1')).toHaveText('Overview');
+    const page = await ctx.newPage();
+    await signInAdmin(page, env.ADMIN_USER, env.ADMIN_PASSWORD, env.opt('ADMIN_TOTP_SECRET')); // MFA step answered once O2 is fixed
+    await expect(page).toHaveURL(/\/admin\/?$/, { timeout: 30_000 });
+    await expect(page.locator('h1')).toHaveText('Overview');
     await ctx.close();
   });
 });

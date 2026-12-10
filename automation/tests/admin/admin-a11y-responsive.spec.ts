@@ -152,6 +152,58 @@ test.describe('AP-20 Accessibility (login page)', () => {
   });
 });
 
+/** Holds every same-origin POST (server actions) and aborts it at the end: nothing reaches the server. */
+async function holdPosts(page: import('@playwright/test').Page) {
+  const held: Array<() => Promise<void>> = [];
+  await page.route('**/*', route => {
+    const r = route.request();
+    if (r.method() === 'POST' && new URL(r.url()).origin === new URL(env.BASE_URL).origin) { held.push(() => route.abort().catch(() => undefined)); return; }
+    return route.continue();
+  });
+  return { count: () => held.length, release: async () => { for (const h of held.splice(0)) await h(); await page.unrouteAll({ behavior: 'ignoreErrors' }); } };
+}
+/** Pending text of the clicked button, live regions and focus while the request is held. */
+async function pendingState(page: import('@playwright/test').Page, button: import('@playwright/test').Locator) {
+  const hold = await holdPosts(page);
+  const el = (await button.elementHandle())!; // the label changes while pending, so keep the element itself
+  const focusBefore = await el.evaluate(b => { (b as HTMLElement).focus(); return (document.activeElement as HTMLElement).outerHTML.slice(0, 60); });
+  await el.click();
+  await expect.poll(() => hold.count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  const s = await el.evaluate(b => ({
+    label: (b as HTMLElement).innerText.trim(), busy: b.getAttribute('aria-busy') || b.closest('form')?.getAttribute('aria-busy') || '',
+    disabled: (b as HTMLButtonElement).disabled,
+    live: Array.from(document.querySelectorAll('[role=status], [role=alert], [aria-live]:not([aria-live=off])')).map(e => (e.textContent || '').trim()).filter(Boolean),
+    focus: !document.activeElement || document.activeElement === document.body ? '<body>' : (document.activeElement as HTMLElement).outerHTML.slice(0, 60),
+  }));
+  await hold.release();
+  return { ...s, focusKept: s.focus === focusBefore || s.focus.startsWith('<button') };
+}
+
+test.describe('AP-20 Status messages (automated proxy, requests held and never sent)', () => {
+  test(...tc('TC-AP-20-006', 'sign-in (QA admin, correct password, request held) and recipient Save (QA Org A, held): pending text, live region / aria-busy, focus kept; Approve/Return need a pending submission and NVDA listening stays manual'), async ({ browser, page }) => {
+    const report: string[] = [];
+    const ctx = await browser.newContext(LOGGED_OUT); const lp = await ctx.newPage();
+    const l = new AdminLoginPage(lp); await l.open();
+    await lp.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    await l.username.fill(env.QA_ADMIN_USER);
+    await lp.locator('input[name="password"]').fill(env.get('QA_ADMIN_PASSWORD'));
+    const signIn = await pendingState(lp, l.submit);
+    await ctx.close();
+    await page.goto(await qaOrgHref(page));
+    const save = page.locator('main form', { has: page.getByRole('button', { name: 'Save changes' }) }).getByRole('button', { name: 'Save changes' });
+    const saving = await pendingState(page, save);
+    for (const [what, s] of [['sign in', signIn], ['recipient save', saving]] as const) {
+      test.info().annotations.push({ type: 'evidence', description: `${what}: "${s.label}" (disabled ${s.disabled}, aria-busy "${s.busy}"); live [${s.live.join(' | ').slice(0, 120)}]; focus kept ${s.focusKept}` });
+      if (!/…|\.\.\.|ing\b/i.test(s.label)) report.push(`${what}: no pending text on the button ("${s.label}")`);
+      if (!s.busy && !s.live.some(t => /…|ing\b/i.test(t))) report.push(`${what}: pending state only in the button label (no live region / aria-busy)`);
+      if (!s.focusKept) report.push(`${what}: focus moved to ${s.focus}`);
+    }
+    expect.soft(report, 'status messages programmatically determinable (4.1.3)').toEqual([]);
+    expect(signIn.label, 'sign-in shows a pending state').toMatch(/…|\.\.\.|signing/i);
+  });
+});
+
 test.describe('AP-21 Responsive (signed in)', () => {
   test(...tc('TC-AP-21-002', '390 px'), async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

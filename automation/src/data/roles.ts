@@ -1,7 +1,9 @@
 /**
  * Admin roles seeded by scripts/seed-test-data.cjs and what each one should see (TC-AP-18-001…007).
  * Sidebars are the documented role areas. Every role also gets Security (MFA for its own account).
- * Reporting is in no sidebar since 2026-11-30 (finding O21), so it isn't listed here.
+ * Reporting is in no sidebar since 2026-11-30 (finding O21, confirmed a defect by the owner 2026-12-07: it should be
+ * there for Board, Compliance, Finance and Super Admin). It is left out here so the role tests stay about the other
+ * areas; TC-AP-11-001/002 fail on it instead.
  */
 export interface AdminRole {
   tc: string;

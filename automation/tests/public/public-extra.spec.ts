@@ -139,14 +139,34 @@ test.describe('BS-03 / BS-04 Content and safeguarding (read-only)', () => {
     for (const [p, t] of Object.entries(texts)) expect.soft(t, `${p}: no contradicting Zakat claim`).not.toMatch(/Zakat[^.]{0,60}(admin(istrative)? fee|deduct)[^.]{0,40}from (your )?Zakat/i);
   });
 
-  test(...tc('TC-BS-03-021', 'records the current state for the safeguarding decision (O15)'), async ({ request }) => {
+  test(...tc('TC-BS-03-021', 'owner rule 2026-12-07: noindex, no JSON-LD ItemList of children (O15)'), async ({ request }) => {
     const sp = env.get('QA_CHILD_SP_ID');
-    const page = await (await request.get(`/sponsor-a-child/${sp}`)).text();
+    const res = await request.get(`/sponsor-a-child/${sp}`);
+    const page = await res.text();
     const list = await (await request.get('/sponsor-a-child')).text();
     const robots = page.match(/<meta name="robots" content="([^"]+)"/)?.[1] || '(none)';
+    const header = res.headers()['x-robots-tag'] || '(none)';
     const listed = /"@type":"ItemList"/.test(list) && list.includes(sp);
-    evidence(`child page robots: ${robots}; QA child in JSON-LD ItemList: ${listed}`);
+    evidence(`child page robots: ${robots}; X-Robots-Tag: ${header}; QA child in JSON-LD ItemList: ${listed}`);
     expect(page, 'no private value in the child page').not.toContain('QA Test Child (not a real person)');
+    expect.soft(`${robots} ${header}`, 'child page is noindex').toMatch(/noindex/i);
+    expect.soft(listed, 'children not published as a JSON-LD ItemList').toBe(false);
+  });
+
+  test(...tc('TC-BS-03-023', 'list, QA child page and a QA child photo (SP-D2ADE0A6)'), async ({ request }) => {
+    const sp = env.get('QA_CHILD_SP_ID');
+    // SP-D2ADE0A6 is a labelled "QA TEST PROFILE" child with a photo (approved 2026-12-03); never the real child.
+    const paths = ['/sponsor-a-child', `/sponsor-a-child/${sp}`, '/sponsor-a-child/SP-D2ADE0A6/photo'];
+    const tooLong: string[] = [];
+    for (const p of paths) {
+      const res = await request.get(p, { maxRedirects: 0 });
+      const cc = (res.headers()['cache-control'] || '').toLowerCase();
+      const n = (d: string) => Number(cc.match(new RegExp(`(?:^|,)\\s*${d}=(\\d+)`))?.[1] ?? 0);
+      const longest = /no-store|private/.test(cc) ? 0 : Math.max(n('s-maxage'), n('max-age')) + Math.max(n('stale-while-revalidate'), n('stale-if-error'));
+      evidence(`${p}: HTTP ${res.status()} "${cc}" → up to ${longest}s`);
+      if (longest > 300) tooLong.push(`${p} (${longest}s)`);
+    }
+    expect(tooLong, 'cached or served stale for more than 5 minutes').toEqual([]);
   });
 
   test(...tc('TC-BS-04-003'), async ({ contact, page }) => {

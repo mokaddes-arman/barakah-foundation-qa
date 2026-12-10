@@ -1,5 +1,7 @@
+import type { BrowserContext } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
+import { ORG_B_STATE } from '../../src/config/paths';
 import { OrgLoginPage, ORG_NAV, ORG_ROUTES } from '../../src/pages/org/OrgPages';
 import { overflowSweep } from '../../src/utils/layout';
 
@@ -118,12 +120,23 @@ test.describe('OP-05 … OP-10 Portal pages (view only)', () => {
     expect(first, 'first countries in the child form').toEqual(['Bangladesh', 'Pakistan', 'United States']);
   });
 
-  test(...tc('TC-OP-06-015', 'UI half: locked message'), async ({ orgUpdates, page }) => {
+  test(...tc('TC-OP-06-015', 'UI half: locked message, on QA Org B (QA Org A has approved children since 2026-12-03)'), async ({ orgUpdates, page, browser }) => {
     await orgUpdates.open();
-    const approvedChildren = await page.locator('main table tbody tr').filter({ hasText: /SP-[0-9A-Z]{8}/ }).count();
-    test.skip(approvedChildren > 0, 'The QA org already has an approved child');
-    await expect(page.getByText('Updates can be sent once Barakah has approved at least one child profile.')).toBeVisible();
-    await expect(page.locator('main form textarea')).toHaveCount(0);
+    // Once an org has an approved child, its update form opens (the child list has real options): nothing to lock.
+    const childOptions = await page.locator('main form select').first().locator('option').count().catch(() => 0);
+    let target = page;
+    let ctx: BrowserContext | undefined;
+    if (childOptions > 1) {
+      ctx = await browser.newContext({ storageState: ORG_B_STATE });
+      target = await ctx.newPage();
+      await target.goto('/organization/updates'); await target.waitForLoadState('load');
+      test.skip(new URL(target.url()).pathname !== '/organization/updates', 'Blocked: QA Org B not signed in');
+      const bOptions = await target.locator('main form select').first().locator('option').count().catch(() => 0);
+      test.skip(bOptions > 1, 'QA Org A and Org B both have approved children: no locked org to check');
+    }
+    await expect(target.getByText('Updates can be sent once Barakah has approved at least one child profile.')).toBeVisible();
+    await expect(target.locator('main form textarea')).toHaveCount(0);
+    await ctx?.close();
   });
 
   test(...tc('TC-OP-07-009'), async ({ orgFunds, page }) => {
@@ -131,7 +144,8 @@ test.describe('OP-05 … OP-10 Portal pages (view only)', () => {
     await expect(page.getByText('Confirm receipt').first()).toBeVisible();
     const waiting = page.getByText('No distributions are waiting for confirmation.');
     test.skip(!(await waiting.isVisible()), 'Distributions exist for the QA org, so the empty state does not apply');
-    await expect(page.getByText('No confirmed receipts yet.')).toBeVisible();
+    // Weekly runs record a $0.01 distribution to the QA org (TC-AP-05-007), so confirmed receipts usually exist.
+    test.skip(!(await page.getByText('No confirmed receipts yet.').isVisible()), 'The QA org has confirmed receipts (weekly distribution test), so the empty state does not apply');
   });
 
   test(...tc('TC-OP-08-001'), async ({ orgDocuments: d, page }) => {

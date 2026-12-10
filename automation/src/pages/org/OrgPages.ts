@@ -150,7 +150,23 @@ export class OrgChildrenPage extends OrgPortalPage {
 }
 
 export class OrgUpdatesPage extends OrgPortalPage { constructor(page: Page) { super(page, '/organization/updates'); } }
-export class OrgFundsPage extends OrgPortalPage { constructor(page: Page) { super(page, '/organization/funds'); } }
+export class OrgFundsPage extends OrgPortalPage {
+  constructor(page: Page) { super(page, '/organization/funds'); }
+  /**
+   * The "Confirm receipt" card of one open distribution. The DS-… reference is shown next to the form, not inside it,
+   * so the card is the smallest block holding both the reference and a Confirm receipt form.
+   */
+  card(ds: string): Locator {
+    return this.main.locator(':is(li, article, section, div)').filter({ hasText: ds })
+      .filter({ has: this.page.getByRole('button', { name: 'Confirm receipt' }) }).last();
+  }
+  confirmForm(ds: string): Locator { return this.card(ds).locator('form', { has: this.page.getByRole('button', { name: 'Confirm receipt' }) }); }
+  /** Confirmed receipts table: Amount | Date received | Purpose | Child / program | Confirmed by. */
+  async receipts(): Promise<string[][]> {
+    return this.main.locator('table').last().locator('tbody tr')
+      .evaluateAll(rs => rs.map(r => [...(r as HTMLTableRowElement).cells].map(c => (c as HTMLElement).innerText.replace(/\s+/g, ' ').trim())).filter(c => c.length > 1));
+  }
+}
 
 export class OrgDocumentsPage extends OrgPortalPage {
   readonly category: Locator; readonly file: Locator; readonly upload: Locator;

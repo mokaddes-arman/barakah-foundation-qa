@@ -1,5 +1,10 @@
 import type { Browser, BrowserContext, Locator, Page } from '@playwright/test';
 import { BasePage, PasswordField } from '../BasePage';
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { totp, totpSecondsLeft } from '../../utils/totp';
 
 export class AdminLoginPage extends BasePage {
   readonly path = '/admin/login';
@@ -23,6 +28,36 @@ export class AdminLoginPage extends BasePage {
     await alert.waitFor({ state: 'visible', timeout: 15_000 });
     return (await alert.innerText()).trim();
   }
+}
+
+/**
+ * Password step, then the MFA step if the account has MFA on ("Check your authenticator"). With `totpSecret`
+ * (the base32 setup key, e.g. ADMIN_TOTP_SECRET) a fresh TOTP code is entered; without it a clear error is thrown,
+ * so turning on MFA for the automation account fails loudly instead of as a timeout. Correct credentials only.
+ */
+export async function signInAdmin(page: Page, user: string, password: string, totpSecret?: string) {
+  const login = new AdminLoginPage(page);
+  await login.open();
+  await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined); // fields filled before hydration get cleared
+  await login.signIn(user, password);
+  const code = page.locator('main input[autocomplete="one-time-code"], main input[name*="code" i], main input[name*="totp" i], main input[inputmode="numeric"]').first();
+  const step = await Promise.race([
+    page.waitForURL(u => !/\/admin\/(login|mfa)/.test(u.pathname) && !u.pathname.includes('verify'), { timeout: 30_000 }).then(() => 'admin' as const),
+    code.waitFor({ state: 'visible', timeout: 30_000 }).then(() => 'mfa' as const),
+  ]);
+  if (step === 'admin' && !(await code.isVisible().catch(() => false))) return;
+  if (!totpSecret) throw new Error(`Admin "${user}" asks for an MFA code. Add its setup key to .env / CI secrets as ADMIN_TOTP_SECRET (see automation/README.md).`);
+  if (totpSecondsLeft() < 8) await page.waitForTimeout(totpSecondsLeft() * 1000 + 500); // don't submit a code about to expire
+  // The site refuses a code that was already used (TC-AP-01-019), and setup + TC-AP-01-001 sign in within seconds of
+  // each other in separate processes: remember the last window used and wait for the next one if needed.
+  const used = path.join(os.tmpdir(), `barakah-totp-${crypto.createHash('sha256').update(totpSecret).digest('hex').slice(0, 12)}.txt`);
+  const window = () => Math.floor(Date.now() / 30_000);
+  const last = Number(fs.existsSync(used) ? fs.readFileSync(used, 'utf8') : 0);
+  if (window() <= last) await page.waitForTimeout(totpSecondsLeft() * 1000 + 500);
+  fs.writeFileSync(used, String(window()));
+  await code.fill(totp(totpSecret));
+  await code.press('Enter');
+  await page.waitForURL(u => !/\/admin\/(login|mfa)/.test(u.pathname) && !u.pathname.includes('verify'), { timeout: 30_000 });
 }
 
 /**
@@ -173,7 +208,47 @@ export class DistributionsPage extends AdminPage {
     this.fund = page.locator('main select[name="fundId"]');
     this.paymentMethod = page.locator('main select[name="paymentMethod"]');
   }
+  get form(): Locator { return this.page.locator('main form', { has: this.page.getByRole('button', { name: 'Record distribution' }) }); }
+  get submit(): Locator { return this.form.getByRole('button', { name: 'Record distribution' }); }
+  /** "Education · $4.00 available" → 4 (read from the Fund dropdown). */
+  async available(fund: string): Promise<number> {
+    const label = (await this.optionTexts(this.fund)).find(o => o.startsWith(`${fund} · `));
+    return money(label?.match(/\$([\d,.]+) available/)?.[1]);
+  }
+  /** Option value (UUID) of an org or fund by the start of its label. */
+  async optionValue(select: Locator, labelStart: string): Promise<string> {
+    const v = await select.locator('option').evaluateAll((os, s) =>
+      (os as HTMLOptionElement[]).find(o => (o.textContent ?? '').trim().startsWith(s))?.value ?? '', labelStart);
+    if (!v) throw new Error(`no option starting "${labelStart}"`);
+    return v;
+  }
+  /**
+   * Fills the form (nothing is submitted). `org` and `fund` are label starts, e.g. "QA Test Organization (RO-3E03AEEA)",
+   * "Education". Schedule F fields are optional.
+   */
+  async fill(v: { org: string; fund: string; amount: string; purpose: string; issuedOn: string; method: string;
+    localCurrencyAmount?: string; exchangeRate?: string; exchangeRateDate?: string }) {
+    await this.org.selectOption(await this.optionValue(this.org, v.org));
+    await this.fund.selectOption(await this.optionValue(this.fund, `${v.fund} · `));
+    await this.form.locator('[name="amount"]').fill(v.amount);
+    await this.form.locator('[name="purpose"]').fill(v.purpose);
+    await this.form.locator('[name="issuedOn"]').fill(v.issuedOn);
+    await this.paymentMethod.selectOption({ label: v.method });
+    for (const k of ['localCurrencyAmount', 'exchangeRate', 'exchangeRateDate'] as const) if (v[k] !== undefined) await this.form.locator(`[name="${k}"]`).fill(v[k]!);
+  }
+  /** Distribution rows: ID | Organization | Fund / purpose | Amount | Issued (+ method) | Receipt. */
+  async rows(): Promise<DistributionRow[]> {
+    const cells = await this.main.locator('table').first().locator('tbody tr')
+      .evaluateAll(rs => rs.map(r => [...(r as HTMLTableRowElement).cells].map(c => (c as HTMLElement).innerText.replace(/\s+/g, ' ').trim())));
+    return cells.filter(c => /^DS-/.test(c[0] ?? '')).map(c => ({ id: c[0], org: c[1], fundPurpose: c[2], amount: c[3], issued: c[4], receipt: c[5] }));
+  }
+  /** The row whose Fund / purpose cell contains `text` (e.g. a run-unique purpose), or null. */
+  async rowWith(text: string): Promise<DistributionRow | null> {
+    await this.open();
+    return (await this.rows()).find(r => r.fundPurpose.includes(text)) ?? null;
+  }
 }
+export interface DistributionRow { id: string; org: string; fundPurpose: string; amount: string; issued: string; receipt: string }
 
 export class DonorsPage extends AdminPage {
   readonly search: Locator;
@@ -294,27 +369,52 @@ export async function reconciliationRow(page: Page, fund: string): Promise<strin
 /**
  * Teardown: full-refunds every confirmed gift of the automation's aliases (checked on each gift's detail page), so
  * QA payments don't pile up in fund balances. Never touches other donors.
+ * `reserve` keeps a float per fund (owner decision 2026-12-07): a gift is skipped when refunding it would take the
+ * fund's balance below the reserve (or below zero, for funds without one). The weekly $0.01 QA distributions are paid
+ * from that float, so its gifts are never refunded.
  */
-export async function refundQaGifts(page: Page, isOurs: (email: string) => boolean, reason: string): Promise<string[]> {
-  const done: string[] = [];
+export async function refundQaGifts(page: Page, isOurs: (email: string) => boolean, reason: string,
+  reserve: Record<string, number> = {}): Promise<{ refunded: string[]; kept: string[] }> {
+  const done: string[] = []; const kept: string[] = [];
   const f = new RefundForm(page);
   for (let i = 0; i < 30; i++) {
+    const balances = await fundBalances(page);
     await f.open();
     let target: string | undefined;
     for (const o of await f.options()) {
       const dn = o.label.split(' ')[0];
-      if (done.includes(dn)) continue;
+      if (done.includes(dn) || kept.includes(dn)) continue;
       await page.goto(`/admin/donations/${o.value}`);
       await page.getByText('Gross amount').first().waitFor({ timeout: 30_000 });
       const text = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
-      if (isOurs(text.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0] ?? '')) { target = dn; break; }
+      if (!isOurs(text.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0] ?? '')) continue;
+      const fund = text.match(/\bFund (.+?) [a-z_]+ Frequency/)?.[1] ?? '';
+      const credited = money(text.match(/Credited to fund (\$[\d,.]+)/)?.[1]) || money(o.label.split('·')[1]);
+      if ((balances[fund] ?? 0) - credited < (reserve[fund] ?? 0) - 0.001) { kept.push(dn); continue; }
+      target = dn; break;
     }
     if (!target) break;
     await f.open(); await f.fill(target, reason);
     await clickAndSave(page, f.submit);
     done.push(target);
   }
-  return done;
+  return { refunded: done, kept };
+}
+
+/**
+ * Ledger rows that count towards Overview "Gross gifts this month": dated this month (US Eastern) and neither Pending,
+ * Failed nor Refunded. Paid gifts show the receipt state "Sent" as their status (NOTES O41), so don't look for "Paid".
+ * Observed 2026-12-10: Overview $5.00 = the 5 "Sent" rows of December; 33 Refunded and 80 Pending rows not counted.
+ */
+export function countedThisMonth(rows: LedgerRow[], now = new Date()): LedgerRow[] {
+  const month = now.toLocaleString('en-US', { month: 'short', timeZone: 'America/New_York' });
+  const year = now.toLocaleString('en-US', { year: 'numeric', timeZone: 'America/New_York' });
+  return rows.filter(r => !/Pending|Failed|Refunded/i.test(r.status) && r.date.startsWith(month + ' ') && r.date.endsWith(year));
+}
+/** Overview "Gross gifts this month" in dollars. */
+export async function overviewGross(page: Page): Promise<number> {
+  const o = new AdminPage(page, '/admin'); await o.open();
+  return money((await o.bodyText()).match(/Gross gifts this month (\$[\d,.]+)/)?.[1]);
 }
 
 /** "$1,234.50" → 1234.5 */
@@ -500,9 +600,12 @@ export async function resolveProbeTickets(page: Page, who: RegExp = /QA Org (B )
 export async function reviewProbeDocuments(page: Page, orgHref: string, name: RegExp): Promise<number> {
   let n = 0;
   for (let guard = 0; guard < 25; guard++) {
-    await page.goto(orgHref); await page.waitForLoadState('load');
+    // networkidle, not just load: on 2026-12-09 the list was read before it had rendered, so only 1 of 3 probe
+    // documents got reviewed.
+    await page.goto(orgHref); await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
     // Each document is an <li>: link (file name) + "type · date" + status + its own "Mark reviewed" form.
     const items = page.locator('main li').filter({ has: page.locator('a[href*="/documents/"]') });
+    await items.first().waitFor({ timeout: 15_000 }).catch(() => undefined);
     const idx = await items.evaluateAll((lis, src) => lis.findIndex(li =>
       new RegExp(src).test(li.textContent || '') && !!li.querySelector('button') && /Mark reviewed/.test(li.textContent || '')), name.source);
     if (idx < 0) break;
@@ -574,12 +677,23 @@ export async function restoreQaChild(page: Page, spId: string): Promise<string[]
 export async function deactivateProbeSponsorships(page: Page, beneficiaryIds: string[]): Promise<number> {
   if (!beneficiaryIds.length) return 0;
   let n = 0;
+  const done: string[] = [];
   for (let guard = 0; guard < 15; guard++) {
     await page.goto('/admin/sponsorships'); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
-    const href = await page.locator('main tr').evaluateAll((trs, ids) => trs
-      .filter(tr => ids.some(id => (tr.textContent || '').includes(id)) && !/Inactive/i.test(tr.lastElementChild?.textContent || ''))
-      .map(tr => tr.querySelector('a[href^="/admin/sponsorships/"]')?.getAttribute('href') || '').find(h => /[0-9a-f-]{36}/.test(h)) ?? null, beneficiaryIds);
+    // Status is read from the column headed "Status" (it isn't always the last cell), and each sponsorship is handled
+    // once: before 2026-12-08 the same row was set inactive up to 15 times.
+    const href = await page.locator('main tr').evaluateAll((trs, [ids, skip]) => trs
+      .filter(tr => {
+        if (!ids.some(id => (tr.textContent || '').includes(id))) return false;
+        const heads = [...(tr.closest('table')?.querySelectorAll('thead th') ?? [])].map(th => (th.textContent || '').trim());
+        const col = heads.findIndex(h => /^status$/i.test(h));
+        const cell = col >= 0 ? tr.children[col] : tr.lastElementChild;
+        return !/Inactive/i.test(cell?.textContent || '');
+      })
+      .map(tr => tr.querySelector('a[href^="/admin/sponsorships/"]')?.getAttribute('href') || '')
+      .find(h => /[0-9a-f-]{36}/.test(h) && !skip.includes(h)) ?? null, [beneficiaryIds, done] as const);
     if (!href) break;
+    done.push(href);
     await page.goto(`${href}?edit=1`); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
     const f = page.locator('main form', { has: page.locator('[name="status"]') });
     if (!(await f.count())) break;

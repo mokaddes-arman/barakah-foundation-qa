@@ -146,7 +146,11 @@ test.describe('AP-03 Donors (QA donor only as search target)', () => {
     for (const q of ['<img src=x onerror=alert(1)>', "%' OR '1'='1"]) {
       const res = await page.goto(`/admin/donors?q=${encodeURIComponent(q)}`);
       expect.soft(res?.status(), `status for ${q}`).toBeLessThan(500);
-      await expect.soft(d.bodyRows(), `no rows leak for ${q}`).toHaveCount(0);
+      // A match is fine only when the donor's own name or email really contains the query as text (the weekly
+      // donor-signup XSS probe creates such QA donors, e.g. "QA DPI A <stamp> <img …>"): no other rows, no markup.
+      const rows = await d.bodyRows().allInnerTexts();
+      expect.soft(rows.filter(r => !r.includes(q)), `no unrelated rows leak for ${q}`).toEqual([]);
+      await expect.soft(d.main.locator('tbody img'), `query rendered as text, not markup (${q})`).toHaveCount(0);
     }
     expect(dialog, 'script executed').toBe(false);
   });
@@ -208,9 +212,11 @@ test.describe('AP-04 Donations Ledger (view only)', () => {
   test(...tc('TC-AP-04-012'), async ({ page }) => {
     const l = new DonationsPage(page); await l.open();
     const rec = await l.expand('Fund reconciliation');
-    const heads = (await rec.locator('th').allInnerTexts()).map(s => s.trim());
+    // Since 2026-12-09 the section also holds per-gift detail tables (Donation ID / Snapshot kind / …): read the summary.
+    const summary = rec.locator('table').first();
+    const heads = (await summary.locator('th').allInnerTexts()).map(s => s.trim());
     expect(heads).toEqual(['Fund', 'Ledger balance', 'Confirmed credits', 'Unconfirmed historical', 'Pending snapshots', 'Reversed', 'Discrepancy']);
-    await expect(rec.locator('tbody tr')).toHaveCount(9);
+    await expect(summary.locator('tbody tr')).toHaveCount(9);
     expect((await rec.innerText()).replace(/\s+/g, ' ')).toMatch(/Ledger balance minus confirmed credits and distributions/);
   });
 });
@@ -383,13 +389,23 @@ test.describe('AP-13 … AP-17 Roles, content, code, email, settings (view only)
     }
     await u.search.fill('');
     await u.status.selectOption({ label: 'Inactive' });
-    const inactiveRows = await u.main.locator('table').last().locator('tbody tr', { hasText: /\bInactive\b/ }).count();
-    await expect.soft(u.main).toContainText(`${inactiveRows} of ${total} team members`);
+    // The filter is applied client-side and the table re-renders: wait until the counter and the rows agree
+    // (no active user listed, counter = number of Inactive rows) instead of counting mid-render (2026-12-10).
+    const userRows = u.main.locator('table').last().locator('tbody tr');
+    const shown = async () => Number((await u.main.innerText()).match(/(\d+) of \d+ team members/)?.[1] ?? -1);
+    await expect.poll(async () => {
+      const rows = await userRows.allInnerTexts();
+      return !rows.some(r => /\bActive\b/.test(r)) && rows.filter(r => /\bInactive\b/.test(r)).length === await shown();
+    }, { message: 'Inactive filter: counter matches the Inactive rows', timeout: 15_000 }).toBe(true);
     await u.status.selectOption({ label: 'Active' });
     await expect.soft(u.main).toContainText(new RegExp(`\\d+ of ${total} team members`));
     await u.status.selectOption({ label: 'All statuses' });
+    // The roles table's Users column says how many Board / Auditor users exist (2 since the 2026-12-09 runs).
+    const boardUsers = Number((await u.main.locator('table').first().locator('tbody tr', { hasText: 'Board / Auditor' }).first()
+      .locator('td').nth(1).innerText()).trim());
+    expect(boardUsers, 'Board / Auditor users in the roles table').toBeGreaterThanOrEqual(1);
     await u.viewUsers('Board / Auditor').click();
-    await expect(u.main).toContainText(`1 of ${total} team members`);
+    await expect(u.main).toContainText(`${boardUsers} of ${total} team members`);
     await expect(u.main).toContainText('@qa_board');
   });
 

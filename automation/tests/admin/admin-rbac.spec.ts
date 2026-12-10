@@ -2,6 +2,7 @@ import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_AREAS, adminSession, NewUserPage, UsersPage } from '../../src/pages/admin/AdminPages';
 import { ROLES } from '../../src/data/roles';
+import { captureAction, replay, type CapturedAction } from '../../src/utils/multipart';
 
 /**
  * AP-18 role visibility, one seeded QA user per system role (never ADMIN_USER, correct password only).
@@ -117,5 +118,110 @@ test.describe('AP-18 Server actions enforce RBAC', () => {
 
     await users.open();
     expect(await users.bodyText(), 'Content Manager created an admin user').not.toContain(PROBE);
+  });
+});
+
+/**
+ * TC-AP-19-001/002/003: request-level checks on the same non-mutating "Create user" probe as TC-AP-18-009 (too-short
+ * password, so even a request that reaches the action creates nothing). Two request shapes: the no-JS form post
+ * ($ACTION_ID field) and the browser's fetch (Next-Action header), captured from the form and aborted.
+ * Positive control: the Super Admin's same-origin request reaches the action (validation message in the response).
+ */
+const VALIDATION = 'Password must be at least 8 characters.';
+const LEAK = /node_modules|webpack-internal|\.next[\\/]server|\/var\/task|[A-Z]:\\[A-Za-z]|\bat \S+ \(\S+:\d+:\d+\)|"stack"/i;
+
+async function probeRequests(page: import('@playwright/test').Page) {
+  const users = new UsersPage(page);
+  await users.open();
+  expect(await users.bodyText(), `probe user "${PROBE}" from an earlier failed run still exists: disable it in Users & Roles`).not.toContain(PROBE);
+  const form = new NewUserPage(page);
+  await form.open();
+  const payload = await form.capturePayload({
+    fullName: 'QA RBAC probe (must never exist)', username: PROBE,
+    email: env.ORG_EMAIL.replace(/\+[^@]*@/, '+rbac-probe@'), role: 'Content Manager', password: 'x',
+  });
+  let cap: CapturedAction | undefined;
+  try { cap = await captureAction(page, '/admin/users/new', () => form.form.getByRole('button', { name: 'Create user' }).click()); } catch { /* blocked in the browser */ }
+  const post = (ctx: import('@playwright/test').APIRequestContext, headers: Record<string, string> = { Origin: env.BASE_URL }) =>
+    ctx.post('/admin/users/new', { multipart: payload, headers, maxRedirects: 0, failOnStatusCode: false });
+  return { users, payload, cap, post };
+}
+const reached = async (res: import('@playwright/test').APIResponse) => (await res.text()).includes(VALIDATION);
+const show = (res: import('@playwright/test').APIResponse) => `HTTP ${res.status()}${res.headers()['location'] ? ' → ' + res.headers()['location'] : ''}`;
+
+test.describe('AP-19 Server-action request checks (non-mutating probe)', () => {
+  test(...tc('TC-AP-19-001', 'forged Origin on the "Create user" action (form post and fetch); the Super Admin session cookie is sent'), async ({ page }) => {
+    const p = await probeRequests(page);
+    const out: string[] = [];
+    const control = await p.post(page.request);
+    out.push(`form post same-origin: ${show(control)}, reached ${await reached(control)}`);
+    expect(await reached(control), 'positive control: same-origin form post reaches the action').toBe(true);
+    for (const origin of ['https://evil.example', 'https://barakahfoundationusa.com.evil.example', 'null']) {
+      const res = await p.post(page.request, { Origin: origin });
+      const hit = await reached(res);
+      out.push(`form post Origin ${origin}: ${show(res)}, reached ${hit}`);
+      expect.soft(hit, `form post with Origin ${origin} reached the action`).toBe(false);
+    }
+    if (p.cap) {
+      const ok = await replay(page.request, p.cap);
+      const okHit = await reached(ok);
+      out.push(`fetch same-origin: ${show(ok)}, reached ${okHit}`);
+      const res = await replay(page.request, p.cap, { origin: 'https://evil.example' });
+      const hit = await reached(res);
+      out.push(`fetch Origin https://evil.example: ${show(res)}, reached ${hit}`);
+      if (okHit) expect.soft(hit, 'fetch with a forged Origin reached the action').toBe(false);
+    } else out.push('fetch request not captured (the browser blocked the short password)');
+    test.info().annotations.push({ type: 'evidence', description: out.join('; ') });
+    await p.users.open();
+    expect(await p.users.bodyText(), 'probe user created').not.toContain(PROBE);
+  });
+
+  test(...tc('TC-AP-19-002', 'same requests with no cookie'), async ({ page, playwright }) => {
+    const p = await probeRequests(page);
+    const anon = await playwright.request.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } });
+    const out: string[] = [];
+    try {
+      const control = await p.post(page.request);
+      expect(await reached(control), 'positive control: signed-in form post reaches the action').toBe(true);
+      const shapes: Array<[string, () => Promise<import('@playwright/test').APIResponse>]> = [['form post', () => p.post(anon)]];
+      if (p.cap) { const cap = p.cap; shapes.push(['fetch', () => replay(anon, cap)]); }
+      for (const [name, run] of shapes) {
+        const res = await run();
+        const body = await res.text();
+        out.push(`${name} without cookie: ${show(res)}, ${body.length} bytes, reached ${body.includes(VALIDATION)}`);
+        expect.soft(body.includes(VALIDATION), `${name} without a session reached the action`).toBe(false);
+        expect.soft(/team member|Invite team member|Content Manager/.test(body), `${name} without a session returned admin data`).toBe(false);
+      }
+    } finally { await anon.dispose(); }
+    test.info().annotations.push({ type: 'evidence', description: out.join('; ') });
+    await p.users.open();
+    expect(await p.users.bodyText(), 'probe user created').not.toContain(PROBE);
+  });
+
+  test(...tc('TC-AP-19-003', 'unknown Next-Action id, and the real id with a malformed body'), async ({ page }) => {
+    const p = await probeRequests(page);
+    const realId = p.cap?.headers['next-action'];
+    const variants: Array<[string, Record<string, string>, string]> = [
+      ['Next-Action deadbeef, JSON garbage', { 'Next-Action': 'deadbeef' }, '[garbage'],
+      ['Next-Action deadbeef, empty body', { 'Next-Action': 'deadbeef' }, ''],
+    ];
+    if (realId) variants.push(['real action id, malformed body', { 'Next-Action': realId }, '{"0":[[[']);
+    const out: string[] = [];
+    for (const [name, headers, data] of variants) {
+      const res = await page.request.post('/admin/recipients', {
+        headers: { ...headers, Origin: env.BASE_URL, 'Content-Type': 'text/plain;charset=UTF-8', Accept: 'text/x-component' },
+        data, maxRedirects: 0, failOnStatusCode: false,
+      });
+      const body = await res.text();
+      const leak = body.match(LEAK)?.[0];
+      out.push(`${name}: HTTP ${res.status()}, ${body.length} bytes${leak ? `, leak "${leak}"` : ''}${res.status() < 400 ? `, body "${body.slice(0, 160).replace(/\s+/g, ' ')}"` : ''}`);
+      // An error status, or Next's generic RSC error row (only a digest id) on a 200 stream.
+      const refused = res.status() >= 400 || /^1:E\{"digest":"\d+"\}/m.test(body);
+      expect.soft(refused, `${name}: refused with an error (HTTP ${res.status()})`).toBe(true);
+      expect.soft(body, `${name}: no admin data`).not.toMatch(/Barakah Foundation USA|team member|RO-[0-9A-F]{8}/);
+      expect.soft(leak, `${name}: stack trace / path in the response`).toBeUndefined();
+    }
+    if (!realId) out.push('real action id not captured');
+    test.info().annotations.push({ type: 'evidence', description: out.join('; ') });
   });
 });

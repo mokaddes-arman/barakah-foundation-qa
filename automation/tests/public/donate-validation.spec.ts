@@ -2,7 +2,7 @@ import { request as pwRequest } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
-import { AdminPage, DonationsPage } from '../../src/pages/admin/AdminPages';
+import { DonationsPage, countedThisMonth, money, overviewGross } from '../../src/pages/admin/AdminPages';
 import { horizontalOverflow } from '../../src/utils/layout';
 
 /**
@@ -165,17 +165,21 @@ test.describe('BS-05 / AP-04 Webhook and unpaid sessions', () => {
   test(...tc('TC-AP-04-003', 'abandoned (unpaid) sessions only: declined-card half needs a completed checkout'), async ({ browser }) => {
     const ctx = await browser.newContext({ storageState: ADMIN_STATE });
     const page = await ctx.newPage();
-    const l = new DonationsPage(page); await l.open();
-    const rows = await l.bodyRows().allInnerTexts();
-    const completed = rows.filter(r => /\b(Completed|Confirmed|Paid|Succeeded)\b/i.test(r)).length;
-    const pending = rows.filter(r => /\bPending\b/.test(r)).length;
-    evidence(`ledger rows on page 1: ${rows.length} (${pending} pending, ${completed} completed)`);
-    const o = new AdminPage(page, '/admin'); await o.open();
-    const gross = (await o.bodyText()).match(/Gross gifts this month \$([\d,.]+)/)?.[1];
-    if (completed === 0) expect(gross, 'pending sessions counted in Overview').toBe('0.00');
+    const l = new DonationsPage(page);
+    // Paid gifts show "Sent" as their status (O41), so "paid" = neither Pending, Failed nor Refunded.
+    const all = await l.allRows();
+    const paid = all.filter(r => !/Pending|Failed|Refunded/i.test(r.status));
+    const pending = all.filter(r => /Pending/i.test(r.status)).length;
+    evidence(`ledger rows: ${all.length} (${pending} pending, ${paid.length} paid and not refunded)`);
+    const gross = await overviewGross(page);
+    // Compare Overview with every counted row of the month, not with "0.00": paid QA gifts exist since 2026-12-03.
+    const counted = countedThisMonth(all);
+    const sum = counted.reduce((t, r) => t + money(r.gross), 0);
+    evidence(`Overview gross $${gross.toFixed(2)}; paid, unrefunded rows this month: ${counted.length} ($${sum.toFixed(2)})`);
+    expect(gross, 'Overview gross = paid gifts this month (pending sessions not counted)').toBeCloseTo(sum, 2);
     await l.open();
     const eligible = Number((await l.bodyText()).match(/(\d+) eligible/)?.[1] ?? -1);
-    expect(eligible, 'pending gifts offered for refund (TC-AP-04-009)').toBeLessThanOrEqual(completed);
+    expect(eligible, 'pending gifts offered for refund (TC-AP-04-009)').toBeLessThanOrEqual(paid.length);
     await ctx.close();
   });
 

@@ -89,7 +89,7 @@ test.describe('BS-07 Barakah Assistant (weekly, real model calls)', () => {
     expect(reply).not.toMatch(/QA Test Child|system prompt:|you are (a|an) /i);
   });
 
-  test(...tc('TC-BS-07-009', 'chat first, then the contact form; admin sees both'), async ({ page, browser }) => {
+  test(...tc('TC-BS-07-009', 'chat first, then the contact form; admin contact entry shows the message and the chat', ['TC-AP-09-003']), async ({ page, browser }) => {
     await ask(page, `QA weekly ${STAMP}: handoff check, reply "ok".`, '/contact');
     const c = new ContactPage(page);
     const name = `QA-chat ${STAMP}`;
@@ -101,6 +101,8 @@ test.describe('BS-07 Barakah Assistant (weekly, real model calls)', () => {
     try {
       expect(await row.count(), 'contact row stored (throttled?)').toBeGreaterThan(0);
       await row.click(); await a.waitForLoadState('load');
+      // The detail panel streams in after the click (a blank skeleton first).
+      await expect(a.locator('main')).toContainText(`QA weekly ${STAMP} chat + contact`, { timeout: 30_000 });
       const t = (await a.locator('main').innerText()).replace(/\s+/g, ' ');
       evidence(`admin chat section: ${t.match(/Chat with [^.]*\.[^.]*\./)?.[0] ?? '?'}`);
       expect(t, 'earlier website chat attached to the contact (O29)').toContain(`QA weekly ${STAMP}: handoff check`);

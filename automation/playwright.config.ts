@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 import path from 'path';
 import { env } from './src/config/env';
-import { ADMIN_STATE, ORG_STATE, REPORTS_DIR } from './src/config/paths';
+import { ADMIN_STATE, DONOR_STATE, ORG_STATE, REPORTS_DIR } from './src/config/paths';
 
 /**
  * One run = one folder under reports/: dashboard.html, test-report.xlsx, bug-report.{md,html},
@@ -44,7 +44,15 @@ export default defineConfig({
     { name: 'setup', testMatch: /auth\.setup\.ts/ },
     { name: 'public', testDir: './tests/public' },
     { name: 'api', testDir: './tests/api' },
-    { name: 'donor', testDir: './tests/donor' },
+    // Donor portal: auth pages logged out (donor), signed-in pages with the verified QA donor (donor-portal).
+    { name: 'donor', testDir: './tests/donor', testIgnore: /donor-portal\.spec\.ts$/ },
+    {
+      name: 'donor-portal',
+      testDir: './tests/donor',
+      testMatch: /donor-portal\.spec\.ts$/,
+      dependencies: ['setup'],
+      use: { storageState: DONOR_STATE },
+    },
     {
       name: 'org',
       testDir: './tests/org',

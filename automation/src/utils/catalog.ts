@@ -77,11 +77,13 @@ export function getCase(id: string): CatalogCase {
  * Title + tags for a documented case, so every automated test stays traceable:
  *   test(...tc('TC-BS-01-001'), async ({ page }) => { ... })
  */
-export function tc(id: string, note?: string): [string, TestDetails] {
+export function tc(id: string, note?: string, covers: string[] = []): [string, TestDetails] {
   const c = getCase(id);
   const tags = [`@${c.priority}`, `@${c.type.replace(/\s+/g, '')}`, `@${c.id.split('-')[1]}`];
   const annotation = [{ type: 'tc', description: id }];
   if (note) annotation.push({ type: 'scope', description: note });
+  // Equivalent documented cases this test also proves (e.g. an AP case that an OP test already exercises end to end).
+  for (const other of covers) { getCase(other); annotation.push({ type: 'covers', description: other }); }
   return [`${id} ${c.title}`, { tag: tags, annotation }];
 }
 
