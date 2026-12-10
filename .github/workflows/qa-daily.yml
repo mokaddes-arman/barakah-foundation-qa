@@ -19,7 +19,7 @@ permissions:
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75 # 484 daily tests since 2026-12-09 (30 min locally with 3 workers; 43 min on CI on 2026-12-09)
     defaults:
       run:
         working-directory: automation
