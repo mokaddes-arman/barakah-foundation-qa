@@ -23,7 +23,7 @@ const MARK = `[weekly-${STAMP}]`;
 const RECOVERY = path.join(os.tmpdir(), 'barakah-donor-password-recovery.json');
 const H = { 'content-type': 'application/json', origin: env.BASE_URL };
 const mask = (s: string) => s.split(env.DONOR_EMAIL).join('<DONOR_EMAIL>');
-const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description: mask(description) });
+const evidence = (description: string) => { test.info().annotations.push({ type: 'evidence', description: mask(description) }); console.log(`[evidence] ${test.info().title.slice(0, 12)} ${mask(description)}`); };
 const donorPassword = () => { const p = env.opt('DONOR_PASSWORD'); if (!p) throw new Error('DONOR_PASSWORD not configured'); return p; };
 
 async function donor(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
@@ -321,6 +321,70 @@ test.describe('Donor portal writes (QA donor, restored)', () => {
       if (R.ok) await R.ctx.storageState({ path: DONOR_STATE });
       await R.ctx.close();
       expect(fs.existsSync(RECOVERY), 'recovery file removed once the original password works').toBe(false);
+    }
+  });
+
+  // After the password case on purpose: the file is serial, so a failure here skips nothing, and DONOR_STATE was re-saved.
+  test(...tc('TC-DP-05-006', 'one QA probe ticket, staff replies until the bell counts 9 then 10+ unread; badge text read at each step; thread read and ticket resolved in-test'), async ({ browser }) => {
+    test.setTimeout(600_000);
+    const d = await donor(browser); const a = await admin(browser);
+    a.page.on('dialog', x => void x.accept());
+    const unread = (l: string) => Number(l.match(/(\d+)\+? unread/)?.[1] ?? 0);
+    const bell = (p: Page) => p.locator('header').getByRole('button', { name: /notification/i });
+    /** Bell label and its visible badge text, after the client fetched the count. */
+    const read = async (): Promise<{ label: string; badge: string; support: string }> => {
+      await go(d.page, '/portal'); await d.page.waitForTimeout(2500);
+      const b = bell(d.page);
+      return {
+        label: (await b.getAttribute('aria-label')) || '',
+        badge: ((await b.locator('span').last().innerText().catch(() => '')) || '').trim(),
+        support: ((await d.page.locator('header a[href="/portal/support"]').first().innerText().catch(() => '')) || '').replace(/\s+/g, ' ').trim(),
+      };
+    };
+    const steps: string[] = [];
+    let at9: { label: string; badge: string } | undefined; let at10: { label: string; badge: string } | undefined;
+    try {
+      await go(d.page, '/portal/support');
+      await d.page.locator('select[name=category]').selectOption({ label: 'Donation Question' });
+      await d.page.locator('textarea[name=body]').first().fill(`QA message probe ${MARK} unread badge cap check (automated weekly, staff replies follow).`);
+      await d.page.getByRole('button', { name: 'Open ticket' }).click();
+      await d.page.waitForURL(/[?&]ticket=[0-9a-f-]{36}/, { timeout: 30_000 });
+      const ticketUrl = new URL(d.page.url()).pathname + new URL(d.page.url()).search;
+      const ref = (await d.page.locator('main').innerText()).match(/T-[0-9A-F]{8}/)?.[0] || '';
+      expect(ref, 'ticket reference').toMatch(/^T-/);
+      await go(a.page, '/admin/inbox');
+      const row = a.page.locator('main a[href^="/admin/inbox/"]', { hasText: ref }).first();
+      await expect(row).toBeVisible({ timeout: 30_000 });
+      const href = (await row.getAttribute('href'))!;
+      let s = await read();
+      steps.push(`start ${unread(s.label)} ("${s.badge}")`);
+      for (let n = 1; n <= 14 && !at10; n++) {
+        await go(a.page, href);
+        await a.page.locator('main textarea[name=body]').fill(`QA reply ${n} ${MARK} (badge cap check).`);
+        await a.page.getByRole('button', { name: 'Send reply' }).click();
+        await expect(a.page.locator('main').getByText(`QA reply ${n} ${MARK}`)).toBeVisible({ timeout: 20_000 });
+        const was = unread(s.label);
+        for (let i = 0; i < 6; i++) { s = await read(); if (unread(s.label) > was) break; await d.page.waitForTimeout(3000); }
+        steps.push(`reply ${n}: ${unread(s.label)} ("${s.badge}", support "${s.support}")`);
+        if (unread(s.label) === 9) at9 = { label: s.label, badge: s.badge };
+        if (unread(s.label) >= 10 || /9\+/.test(s.label)) at10 = { label: s.label, badge: s.badge };
+      }
+      evidence(`bell after each staff reply: ${steps.join('; ')}`);
+      expect(at10, 'the bell reached 10+ unread').toBeTruthy();
+      if (at9) expect.soft(at9.badge, 'exactly 9 unread shows "9"').toBe('9');
+      expect(at10!.badge, '10+ unread shows "9+"').toBe('9+');
+      // Read the thread, then resolve.
+      await go(d.page, ticketUrl);
+      await expect(d.page.locator('main').getByText(`QA reply 1 ${MARK}`)).toBeVisible();
+      await go(a.page, href);
+      await a.page.getByRole('button', { name: /mark resolved/i }).click();
+      await expect(a.page.getByRole('button', { name: /^reopen$/i })).toBeVisible({ timeout: 20_000 });
+      const end = await read();
+      evidence(`after reading the thread: ${end.label} ("${end.badge}")`);
+    } finally {
+      const resolved = await resolveProbeTickets(a.page, /QA Donor Test/).catch(() => [] as string[]);
+      if (resolved.length) evidence(`clean-up resolved: ${resolved.join(', ')}`);
+      await d.ctx.close(); await a.ctx.close();
     }
   });
 });

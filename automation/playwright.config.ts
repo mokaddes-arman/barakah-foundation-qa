@@ -79,6 +79,16 @@ export default defineConfig({
       fullyParallel: false,
       use: { storageState: ORG_STATE },
     }] : []),
+    // Year-end run (owner decision 2026-12-11): TC-DP-13-013 once a year, phase picked from the date
+    // (.github/workflows/qa-year-end.yml; QA_YEARLY=1 / `npm run test:yearly`). Pays/refunds sandbox gifts: one worker, no retries.
+    ...(process.env.QA_YEARLY === '1' ? [{
+      name: 'yearly',
+      testDir: './tests/yearly',
+      dependencies: ['setup'],
+      timeout: 40 * 60_000,
+      retries: 0,
+      fullyParallel: false,
+    }] : []),
     // Lockout / rate-limit checks lock QA accounts for ~15 min, so they run only on request
     // (QA_SECURITY=1, `npm run test:security`) and never alongside the regression projects.
     ...(process.env.QA_SECURITY === '1' ? [{

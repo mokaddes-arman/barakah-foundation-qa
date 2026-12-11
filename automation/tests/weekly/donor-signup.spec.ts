@@ -6,6 +6,7 @@ import type { Browser, Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
+import { parseCsv } from '../../src/utils/csv';
 
 /**
  * WEEKLY, donor sign-up edges and capped rate probes. Every account this file may create is a THROWAWAY plus-alias of
@@ -35,7 +36,7 @@ const H = { 'content-type': 'application/json', origin: env.BASE_URL };
 const GOOD = `QaThrowaway#${STAMP}x`;
 const LIMITED = /PORTAL_SIGNUP_RATE_LIMITED/;
 
-interface State { last: number; created: string[]; signupWaits: number }
+interface State { last: number; created: string[]; signupWaits: number; donorsBefore?: number }
 const STATE = path.join(os.tmpdir(), `barakah-donor-signup-${STAMP}.json`);
 const readState = (): State => { try { return { last: 0, created: [], signupWaits: 0, ...JSON.parse(fs.readFileSync(STATE, 'utf8')) }; } catch { return { last: 0, created: [], signupWaits: 0 }; } };
 const save = (patch: Partial<State>) => fs.writeFileSync(STATE, JSON.stringify({ ...readState(), ...patch }));
@@ -108,12 +109,36 @@ async function register(page: Page, email: string, password = GOOD) {
   await page.locator('main input[name=consent]').check();
 }
 
+/** Admin Overview "Donors N" (TC-AP-02-004). */
+async function overviewDonors(browser: Browser): Promise<number> {
+  const ctx = await browser.newContext({ storageState: ADMIN_STATE, baseURL: env.BASE_URL });
+  const page = await ctx.newPage();
+  await page.goto('/admin'); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+  const n = Number((await page.locator('main').innerText()).replace(/\s+/g, ' ').match(/\bDonors (\d+)/)?.[1] ?? NaN);
+  await ctx.close();
+  return n;
+}
+/** Admin → Donors → Export CSV, parsed (same download URL as TC-AP-03-005). */
+async function donorExport(browser: Browser): Promise<{ status: number; disposition: string; rows: string[][] }> {
+  const ctx = await browser.newContext({ storageState: ADMIN_STATE, baseURL: env.BASE_URL });
+  const res = await ctx.request.get('/admin/donors/export');
+  const out = { status: res.status(), disposition: res.headers()['content-disposition'] ?? '', rows: parseCsv(await res.text()) };
+  await ctx.close();
+  return out;
+}
+
 test.afterAll(() => {
   // eslint-disable-next-line no-console
   console.log(`[donor-signup] throwaway aliases created this run: ${readState().created.map(mask).join(', ') || 'none'}`);
 });
 
 test.describe('Donor sign-up API (throwaway aliases; P1 first)', () => {
+  // Overview "Donors" before this run's first sign-up (TC-AP-02-004). Kept once per run: beforeAll runs again when a
+  // worker restarts, after aliases already exist.
+  test.beforeAll(async ({ browser }) => {
+    if (readState().donorsBefore === undefined) save({ donorsBefore: await overviewDonors(browser) });
+  });
+
   test(...tc('TC-DP-14-001', '10, 8 and 11 characters'), async () => {
     const out: string[] = [];
     for (const n of [10, 8, 11]) {
@@ -158,6 +183,33 @@ test.describe('Donor sign-up API (throwaway aliases; P1 first)', () => {
     expect(r.status).toBe(403);
     expect(r.text).toMatch(/EMAIL_NOT_VERIFIED|not verified/i);
     expect(r.cookies.length, 'no session cookie').toBe(0);
+  });
+
+  test(...tc('TC-AP-02-004', 'donor half: Overview "Donors" before the run\'s first sign-up vs now (other weekly specs add donors in parallel, so ≥ the aliases created); org half in registration-lifecycle'), async ({ browser }) => {
+    const s = readState();
+    test.skip(s.donorsBefore === undefined || !s.created.length, 'Blocked: no Overview snapshot or no alias created this run');
+    const now = await overviewDonors(browser);
+    const listed: string[] = [];
+    for (const e of s.created) if ((await donorRows(browser, e)) === 1) listed.push(e);
+    evidence(`Overview Donors ${s.donorsBefore} → ${now}; aliases created this run ${s.created.length}, listed once in Admin → Donors: ${listed.length}`);
+    expect(listed.length, 'every new sign-up listed once in Admin → Donors').toBe(s.created.length);
+    expect(now - s.donorsBefore!, 'Overview "Donors" counts the new sign-ups').toBeGreaterThanOrEqual(s.created.length);
+  });
+
+  test(...tc('TC-DP-13-012', 'a throwaway alias registered this run (unverified) is a row of Admin → Donors → Export CSV with the header\'s columns'), async ({ browser }) => {
+    const email = readState().created.find(e => !/pw1000/.test(e));
+    test.skip(!email, 'Blocked: no alias created this run');
+    const x = await donorExport(browser);
+    const header = x.rows[0]?.map(h => h.trim()) ?? [];
+    const row = x.rows.slice(1).find(r => r.some(c => c.toLowerCase() === email!.toLowerCase()));
+    const col = (name: RegExp) => header.findIndex(h => name.test(h));
+    evidence(`export HTTP ${x.status} (${x.disposition.split(';')[0]}); columns: ${header.join(', ')}; ${x.rows.length - 1} rows; new donor row: ${row ? row.map(c => mask(c)).join(' | ') : 'missing'}`);
+    expect(x.status).toBe(200);
+    expect(row, 'new donor exported').toBeTruthy();
+    expect(row!.length, 'same column count as the header').toBe(header.length);
+    expect(row![col(/^Donor ID$/i)], 'Donor ID').toMatch(/^D-\d+$/);
+    expect(row![col(/^Name$/i)], 'Name').toBe('QA Throwaway');
+    expect(row![col(/^Email$/i)].toLowerCase(), 'Email').toBe(email!.toLowerCase());
   });
 });
 

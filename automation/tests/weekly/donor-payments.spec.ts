@@ -7,8 +7,9 @@ import { env } from '../../src/config/env';
 import { ADMIN_STATE, DONOR_STATE } from '../../src/config/paths';
 import { openCheckout, StripeCheckout, type CheckoutOptions } from '../../src/pages/public/StripeCheckout';
 import { DonatePage } from '../../src/pages/public/PublicPages';
-import { AdminPage, RefundForm, clickAndSave, deactivateProbeSponsorships, donationDetail, fundBalances, money, type DonationDetail } from '../../src/pages/admin/AdminPages';
-import { hasStripeSandbox, stripe } from '../../src/utils/stripe';
+import { AdminPage, DonationsPage, RefundForm, clickAndSave, deactivateProbeSponsorships, donationDetail, fundBalances, money, type DonationDetail } from '../../src/pages/admin/AdminPages';
+import { hasStripeSandbox, stripe, type StripeInvoice } from '../../src/utils/stripe';
+import { hasMailbox, searchMail } from '../../src/utils/mail';
 
 /**
  * WEEKLY, Stripe SANDBOX gifts as the QA donor (owner decision 2026-12-09, NOTES Section 10): every gift this file pays
@@ -29,7 +30,9 @@ const PAID = /^(Sent|Completed|Confirmed|Paid|Succeeded|Settled)$/i;
 const KEEP = 'DN-42362';
 const QA_CHILD = process.env.QA_CHILD_SP_ID || 'SP-36F302C6';
 
-type Gift = { dn: string; kind: string; session?: string; sub?: string; sps?: string; refunded?: boolean };
+// pis: Stripe PaymentIntents of extra charges (renewals billed with stripe.billNow) that the site did not record, so the
+// ledger can't refund them: the test (or teardown) refunds them in Stripe.
+type Gift = { dn: string; kind: string; session?: string; sub?: string; sps?: string; refunded?: boolean; pis?: string[] };
 type State = { gifts: Gift[]; flags: Record<string, string> };
 const load = (): State => (fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, 'utf8')) : { gifts: [], flags: {} });
 const save = (s: State) => fs.writeFileSync(STATE, JSON.stringify(s));
@@ -570,4 +573,206 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
     expect(after.Education, 'Education back to its balance before the failed refund').toBeCloseTo(before.Education, 2);
     await a.close(); await ctx.close();
   });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Webhook idempotency, renewals and failed renewals (owner decision 2026-12-11, NOTES Section 10): test-mode Stripe
+  // API writes on THIS run's own QA donor gifts only (re-send a delivered event, bill a subscription now, switch it to
+  // the always-decline test card). Every charge is refunded in-test; teardown refunds/cancels what a failure left.
+  // ---------------------------------------------------------------------------------------------------------------
+
+  test(...tc('TC-BS-05-034', 'QA donor $1 Education; its credited checkout.session.completed re-sent to the site webhook through Stripe (retry API): one credit, one row', ['TC-AP-04-015']), async ({ browser }) => {
+    test.skip(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to re-send the event');
+    const { ctx, page } = await donorCtx(browser);
+    const a = await adminCtx(browser);
+    const { dn } = await pay(page, { cause: 'Education', amount: '1', frequency: 'One-Time', name: 'QA Donor Test', email: env.DONOR_EMAIL }, 'webhook');
+    const d0 = await mustSettle(a.page, dn);
+    const evt = d0.events.match(/evt_\w+/)?.[0];
+    expect(evt, 'the crediting Stripe event is listed under Payment events').toBeTruthy();
+    const ev = await stripe.event(evt!);
+    flag('webhookEvt', evt!); flag('webhookEvtCreated', String(ev.created));
+    const ep = await stripe.webhookEndpointFor(WEBHOOK_URL);
+    const before = await fundBalances(a.page);
+    await stripe.resendEvent(evt!, ep.id);
+    flag('resent1', String(Date.now()));
+    const d1 = await afterResend(a.page, dn, evt!);
+    const after = await fundBalances(a.page);
+    evidence(`${dn}: re-sent ${ev.type} ${evt!.slice(0, 12)}… (delivered ${Math.round(Date.now() / 1000 - ev.created)}s after it was created); credited ${d0.credited} → ${d1.d.credited}; crediting event rows ${credits(d0)} → ${credits(d1.d)}; ledger rows ${d1.rows}; Education ${before.Education} → ${after.Education}; pending_webhooks ${d1.pending}`);
+    expect(d1.d.credited, 'credited amount unchanged').toBeCloseTo(d0.credited, 2);
+    expect(credits(d1.d), 'still exactly one crediting payment event').toBe(1);
+    expect(d1.rows, 'one ledger row for the gift').toBe(1);
+    expect(d1.d.status, 'status unchanged').toBe(d0.status);
+    // Other weekly files may move Education at the same time (2 workers), so the fund total is a soft check.
+    expect.soft(after.Education, 'Education balance unchanged by the duplicate').toBeCloseTo(before.Education, 2);
+    await a.close(); await ctx.close();
+  });
+
+  test(...tc('TC-BS-05-060', 'the same event re-sent again ≥ 5 min after it was created; Stripe re-signs a re-delivery, so this checks the "accepted only idempotently" half (a stale signature needs the webhook secret: manual)'), async ({ browser }) => {
+    const evt = flag('webhookEvt'); const w = gift('webhook');
+    test.skip(!evt || !w, 'Blocked: TC-BS-05-034 did not record its event');
+    test.setTimeout(12 * 60_000); // waits out the 5-minute tolerance, then refunds
+    const a = await adminCtx(browser);
+    const wait = Number(flag('webhookEvtCreated')) * 1000 + 5 * 60_000 + 5000 - Date.now();
+    if (wait > 0) await a.page.waitForTimeout(wait);
+    const d0 = (await donationDetail(a.page, w!.dn))!;
+    const before = await fundBalances(a.page);
+    await stripe.resendEvent(evt!, (await stripe.webhookEndpointFor(WEBHOOK_URL)).id);
+    const d1 = await afterResend(a.page, w!.dn, evt!);
+    const after = await fundBalances(a.page);
+    evidence(`${w!.dn}: ${evt!.slice(0, 12)}… re-sent ${Math.round(Date.now() / 1000 - Number(flag('webhookEvtCreated')))}s after creation; credited ${d0.credited} → ${d1.d.credited}; crediting rows ${credits(d1.d)}; ledger rows ${d1.rows}; Education ${before.Education} → ${after.Education}; pending_webhooks ${d1.pending}`);
+    try {
+      expect(d1.d.credited, 'no second credit').toBeCloseTo(d0.credited, 2);
+      expect(credits(d1.d), 'one crediting event').toBe(1);
+      expect(d1.rows).toBe(1);
+      expect.soft(after.Education, 'Education unchanged').toBeCloseTo(before.Education, 2);
+    } finally {
+      const r = await refund(a.page, w!.dn, 'donor-payments refund (webhook idempotency gift)');
+      flag('webhookRefunded', /No refund rows/.test(r.d.refunds) ? '0' : '1');
+      await a.close();
+    }
+  });
+
+  test(...tc('TC-AP-04-014', 'the run\'s gift, now Refunded (terminal): its checkout.session.completed re-sent; listed under Ignored terminal events, gift not re-credited'), async ({ browser }) => {
+    const evt = flag('webhookEvt'); const w = gift('webhook');
+    test.skip(!evt || flag('webhookRefunded') !== '1', 'Blocked: the webhook gift was not refunded (TC-BS-05-060)');
+    const a = await adminCtx(browser);
+    const d0 = (await donationDetail(a.page, w!.dn))!;
+    const before = await fundBalances(a.page);
+    await stripe.resendEvent(evt!, (await stripe.webhookEndpointFor(WEBHOOK_URL)).id);
+    const d1 = await afterResend(a.page, w!.dn, evt!);
+    const after = await fundBalances(a.page);
+    const ignored = await ignoredEvents(a.page);
+    const line = ignored.match(new RegExp(`${w!.dn}[^]{0,120}?${evt}[^]{0,40}`))?.[0] ?? '';
+    evidence(`${w!.dn} ${d0.status} → ${d1.d.status}; credited ${d0.credited} → ${d1.d.credited}; crediting rows ${credits(d0)} → ${credits(d1.d)}; Education ${before.Education} → ${after.Education}; Ignored terminal events: ${line || `not listed (${ignored.match(/\d+ recorded/)?.[0]})`}; pending_webhooks ${d1.pending}`);
+    expect(d1.d.status, 'still Refunded').toBe(d0.status);
+    expect(credits(d1.d), 'not credited again').toBe(credits(d0));
+    expect.soft(after.Education, 'Education unchanged').toBeCloseTo(before.Education, 2);
+    expect(line, 'the replayed event is listed under Ignored terminal events').not.toBe('');
+    await a.close();
+  });
+
+  test(...tc('TC-AP-04-016', 'QA donor $1 monthly Education (doc: test clock, which can\'t hold a Checkout customer); renewed through the Stripe API by a trial ending in 60 s (a real subscription_cycle invoice): new completed ledger row, fund credited again'), async ({ browser }) => {
+    test.skip(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to bill the subscription');
+    test.setTimeout(15 * 60_000);
+    const { ctx, page } = await donorCtx(browser);
+    const a = await adminCtx(browser);
+    const { dn } = await pay(page, { cause: 'Education', amount: '1', frequency: 'Monthly', name: 'QA Donor Test', email: env.DONOR_EMAIL }, 'monthly');
+    const m = gift('monthly')!;
+    expect(m.sub, 'subscription recorded').toBeTruthy();
+    await mustSettle(a.page, dn);
+    const known = new Set((await new DonationsPage(a.page).allRows(1)).map(r => r.id));
+    const seen = new Set((await stripe.invoices(m.sub!)).map(i => i.id));
+    const before = await fundBalances(a.page);
+    const since = Date.now() / 1000 - 60;
+    const inv = await renewal$(a.page, m.sub!, seen, x => x.status === 'paid');
+    expect(inv?.status, 'Stripe billed and paid the renewal invoice').toBe('paid');
+    const pis = await stripe.invoicePaymentIntents(inv!.id);
+    record({ dn, kind: 'monthly', pis });
+    // The site's ledger: a new completed QA donor row for $1.00 Education (newest first, page 1).
+    let renewal: { id: string; status: string } | undefined; let d: DonationDetail | null = null;
+    for (let i = 0; i < 24 && !(d && d.credited > 0); i++) {
+      await a.page.waitForTimeout(5000);
+      renewal ??= (await new DonationsPage(a.page).allRows(1)).find(r => !known.has(r.id) && /QA Donor Test/.test(r.donor) && /\$1\.00/.test(r.gross) && /Education/.test(r.fund));
+      if (renewal) { record({ dn: renewal.id, kind: 'renewal' }); d = await donationDetail(a.page, renewal.id); }
+    }
+    const after = await fundBalances(a.page);
+    const ev = (await stripe.events(since, 'invoice.paid')).find(e => e.data.object.id === inv!.id);
+    const parent = await donationDetail(a.page, dn);
+    flag('renewalRecorded', d && d.credited > 0 ? '1' : '0');
+    evidence(`${dn} sub billed now: invoice ${inv!.billing_reason} $${inv!.amount_paid / 100} paid; invoice.paid ${ev ? `pending_webhooks=${ev.pending_webhooks}` : 'event not found'}; renewal ledger row: ${renewal ? `${renewal.id} ${d?.status} credited ${d?.credited}` : 'none after 120 s'}; parent ${dn} payment events: ${parent?.events.slice(14, 200)}; Education ${before.Education} → ${after.Education}`);
+    try {
+      expect(renewal?.id, 'a new ledger row for the renewal').toBeTruthy();
+      expect(d?.credited ?? 0, 'renewal credited to Education').toBeGreaterThan(0);
+      expect(d?.status, 'renewal completed').toMatch(PAID);
+    } finally {
+      // Undo the renewal charge: through the ledger when the site recorded it, else in Stripe.
+      if (d && d.credited > 0) await refund(a.page, renewal!.id, 'donor-payments refund (renewal)');
+      else for (const pi of pis) evidence(`renewal ${pi.slice(0, 10)}… not in the ledger: Stripe refund ${await stripe.refundPaymentIntent(pi)}`);
+      await a.close(); await ctx.close();
+    }
+  });
+
+  test(...tc('TC-DP-09-007', 'the run\'s monthly gift switched to the always-decline test card (pm_card_chargeCustomerFail) and billed now: past-due/failed state on Recurring and a donor notice; then cancelled + refunded'), async ({ browser }) => {
+    const m = gift('monthly');
+    test.skip(!m?.sub, 'Blocked: TC-AP-04-016 created no subscription');
+    const { ctx, page } = await donorCtx(browser);
+    const a = await adminCtx(browser);
+    test.setTimeout(15 * 60_000);
+    const t0 = new Date();
+    try {
+      const seen = new Set((await stripe.invoices(m!.sub!)).map(i => i.id));
+      await stripe.useDeclineCard(m!.sub!);
+      const inv = await renewal$(a.page, m!.sub!, seen, x => x.attempt_count > 0);
+      const billed = inv?.billing_reason ?? 'no renewal invoice';
+      const sub = await stripe.subscription(m!.sub!);
+      let ev: Awaited<ReturnType<typeof stripe.events>>[number] | undefined;
+      for (let i = 0; i < 12 && !ev; i++) {
+        ev = (await stripe.events(t0.getTime() / 1000 - 60, 'invoice.payment_failed')).find(e => e.data.object.id === inv?.id);
+        if (!ev) await a.page.waitForTimeout(5000);
+      }
+      await a.page.waitForTimeout(10_000);
+      if (ev) ev = await stripe.event(ev.id);
+      // The portal: the monthly Education card (newest first) should show a payment problem.
+      let card = '';
+      for (let i = 0; i < 12; i++) {
+        await page.goto('/portal/recurring'); await page.waitForLoadState('load');
+        card = (await recurringCard(page, /Education — \$1\.00 \/ monthly/i).first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+        if (FAILED.test(card)) break;
+        await page.waitForTimeout(5000);
+      }
+      await page.goto('/portal'); await page.waitForLoadState('load');
+      const overview = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+      const bell = (await page.getByRole('link', { name: /notification/i }).first().getAttribute('aria-label').catch(() => null)) ?? '';
+      let mails = '';
+      if (hasMailbox()) {
+        await page.waitForTimeout(30_000);
+        mails = (await searchMail({ to: env.DONOR_EMAIL, since: new Date(t0.getTime() - 60_000) }).catch(() => []))
+          .map(x => x.subject).filter(s => /fail|declin|unsuccessful|past due|update.*payment|problem/i.test(s)).join(' | ');
+      }
+      evidence(`renewal invoice (${billed}); invoice ${inv?.status} attempts ${inv?.attempt_count}; Stripe sub ${sub.status}; invoice.payment_failed ${ev ? `pending_webhooks=${ev.pending_webhooks}` : 'not found'}; card: ${card.slice(0, 160)}; overview notice: ${overview.match(/[^.]*(fail|declin|past due|update your payment)[^.]*\./i)?.[0] ?? '-'}; bell "${bell}"; emails: ${mails || '-'}`);
+      expect(sub.status, 'Stripe: subscription past due after the declined renewal').toMatch(/past_due|unpaid|incomplete/);
+      expect(card, 'Recurring shows the failed payment / past-due state').toMatch(FAILED);
+      expect.soft(FAILED.test(overview) || !!mails, 'the donor is told (portal notice or email)').toBe(true);
+    } finally {
+      evidence(`cancel ${m!.sub!.slice(0, 12)}…: ${await stripe.cancelSubscription(m!.sub!).catch(e => String(e.message).slice(0, 80))}`);
+      const d = await donationDetail(a.page, m!.dn);
+      if (d && d.credited > 0 && /No refund rows/.test(d.refunds)) await refund(a.page, m!.dn, 'donor-payments refund (monthly)');
+      await a.close(); await ctx.close();
+    }
+  });
 });
+
+const WEBHOOK_URL = `${env.BASE_URL}/api/stripe/webhook`;
+const FAILED = /past[_ ]?due|payment failed|failed|declined|unpaid|update (your )?payment|action required|incomplete/i;
+/**
+ * Renews a test subscription now (trial ending in 60 s → a subscription_cycle invoice; if Stripe hasn't billed it after
+ * 6 min, billing_cycle_anchor=now instead) and returns the new invoice once `done` holds (or the last one seen).
+ */
+async function renewal$(a: Page, sub: string, seen: Set<string>, done: (i: StripeInvoice) => boolean): Promise<StripeInvoice | null> {
+  const fresh = async () => (await stripe.invoices(sub)).find(x => !seen.has(x.id) && (x.amount_due > 0 || x.billing_reason === 'subscription_cycle')) ?? null;
+  await stripe.renewSoon(sub);
+  let inv: StripeInvoice | null = null;
+  for (const [ms, fallback] of [[6 * 60_000, true], [90_000, false]] as const) {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !(inv && done(inv))) { await a.waitForTimeout(10_000); inv = await fresh(); }
+    if (inv && done(inv)) break;
+    if (fallback) { console.log('[evidence] trial end not billed after 6 min: billing_cycle_anchor=now instead'); await stripe.billNow(sub).catch(() => undefined); }
+  }
+  return inv;
+}
+/** Payment events that credited the fund. */
+const credits = (d: DonationDetail): number => (d.events.match(/payment\.succeeded credited/g) ?? []).length;
+/** The ledger's "Ignored terminal events" section text. */
+async function ignoredEvents(a: Page): Promise<string> {
+  const l = new DonationsPage(a); await l.open();
+  return ((await (await l.expand('Ignored terminal events')).innerText())).replace(/\s+/g, ' ');
+}
+/** Waits for Stripe to deliver the re-sent event (pending_webhooks 0, up to 60 s), then reads the gift and its ledger rows. */
+async function afterResend(a: Page, dn: string, evt: string): Promise<{ d: DonationDetail; rows: number; pending: number }> {
+  let pending = -1;
+  for (let i = 0; i < 12; i++) { await a.waitForTimeout(5000); pending = (await stripe.event(evt)).pending_webhooks; if (pending === 0 && i >= 2) break; }
+  const d = (await donationDetail(a, dn))!;
+  await a.goto(`/admin/donations?q=${encodeURIComponent(dn)}`);
+  await a.getByText(/Showing \d|No matching donations|No donations/).first().waitFor({ timeout: 30_000 });
+  const rows = await a.locator('main table').first().locator('tbody tr').filter({ hasText: dn }).count();
+  return { d, rows, pending };
+}

@@ -13,6 +13,7 @@
     "test:smoke": "playwright test --grep @P1",
     "test:security": "node scripts/run-security.cjs",
     "test:org-write": "node scripts/run-org-write.cjs",
+    "test:yearly": "node scripts/run-yearly.cjs",
     "report:open": "node scripts/open-latest.cjs",
     "typecheck": "tsc --noEmit"
   },

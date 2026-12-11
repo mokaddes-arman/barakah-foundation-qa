@@ -243,6 +243,48 @@ test.describe('DP-07 Donations and receipts', () => {
     expect(r.headers()['location']).toContain('/portal/login?next=');
     await anon.close();
   });
+
+  test(...tc('TC-DP-07-012', 'real volume: the QA donor\'s ~43 gifts over 5 pages (not 200+); every page < 3 s, count, totals and statuses = the admin ledger for D-35390; a 200+ gift donor stays manual'), async ({ page, browser }) => {
+    test.setTimeout(240_000);
+    const rows: string[][] = []; const times: number[] = [];
+    let pages = 0;
+    for (let p = 1; p <= 40; p++) {
+      const t0 = Date.now();
+      await open(page, `/portal/donations?page=${p}`);
+      await page.locator('main tbody tr').first().waitFor({ timeout: 30_000 });
+      times.push(Date.now() - t0);
+      rows.push(...await page.locator('main tbody tr').evaluateAll(trs => trs.map(tr => [...tr.querySelectorAll('td')].map(td => (td as HTMLElement).innerText.replace(/\s+/g, ' ').trim()))));
+      const pager = (await mainText(page)).match(/Page (\d+) of (\d+)/);
+      pages = Number(pager?.[2] ?? 1);
+      if (!pager || pager[1] === pager[2]) break;
+    }
+    // Columns: Date | Amount | Fund | Payment method | Status | Receipt
+    const portal = rows.filter(r => /^\$/.test(r[1] ?? ''));
+    const a = await adminCtx(browser);
+    const admin: string[][] = [];
+    try {
+      for (let p = 1; p <= 20; p++) {
+        await a.page.goto(`/admin/donations?q=D-35390&page=${p}`);
+        await a.page.getByText(/Showing \d|No (matching )?donations/).first().waitFor({ timeout: 30_000 });
+        admin.push(...await a.page.locator('main table').first().locator('tbody tr').evaluateAll(rs => rs.map(r => [...(r as HTMLTableRowElement).cells].map(c => (c.textContent ?? '').replace(/\s+/g, ' ').trim()))
+          .filter(c => /^DN-/.test(c[0] ?? ''))));
+        const m = (await a.page.locator('main').innerText()).match(/Page (\d+) of (\d+)/);
+        if (!m || m[1] === m[2]) break;
+      }
+    } finally { await a.ctx.close(); }
+    const sum = (xs: string[]) => Math.round(xs.reduce((s, x) => s + money(x), 0) * 100) / 100;
+    const tally = (xs: string[]) => xs.reduce<Record<string, number>>((o, x) => ({ ...o, [x]: (o[x] ?? 0) + 1 }), {});
+    // Admin statuses: Pending / Refunded / Failed as such; any other (paid: "Sent", NOTES O41) is the donor's "Paid".
+    const adminStatus = admin.map(c => /Pending|Refunded|Failed/i.exec(c[8] ?? '')?.[0] ?? 'Paid');
+    const portalStatus = portal.map(r => r[4] ?? '');
+    const slow = times.map((t, i) => [i + 1, t] as const).filter(([, t]) => t > 3000).map(([n, t]) => `page ${n}: ${t} ms`);
+    evidence(`portal ${portal.length} rows on ${pages} pages (${times.join(', ')} ms), total $${sum(portal.map(r => r[1]))}, statuses ${JSON.stringify(tally(portalStatus))}; admin ledger D-35390 ${admin.length} rows, total $${sum(admin.map(c => c[2]))}, statuses ${JSON.stringify(tally(adminStatus))}`);
+    expect(pages, 'paginated').toBeGreaterThan(1);
+    expect(portal.length, 'gift count = admin ledger').toBe(admin.length);
+    expect(sum(portal.map(r => r[1])), 'total = admin ledger').toBeCloseTo(sum(admin.map(c => c[2])), 2);
+    expect(tally(portalStatus), 'status counts = admin ledger').toEqual(tally(adminStatus));
+    expect.soft(slow, 'each page < 3 s').toEqual([]);
+  });
 });
 
 test.describe('DP-08 / DP-09 / DP-10 Sponsorships, recurring, documents', () => {

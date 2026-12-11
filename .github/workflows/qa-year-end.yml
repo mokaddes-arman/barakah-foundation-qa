@@ -1,0 +1,85 @@
+name: QA year-end run
+
+# TC-DP-13-013 ($1,000 Enhanced-access threshold at year end, ET vs UTC), once a year (owner decision 2026-12-11).
+# Seed on Dec 1 ($500 sandbox gift by the "+ye<year>" QA donor alias), check on Dec 31 at 20:00 ET (= Jan 1 01:00 UTC,
+# inside the 19:00–23:59 ET window even if GitHub delays the schedule by a few hours) with the second $500, then both
+# are refunded; Jan 2 is a safety net that refunds anything left. The phase is picked from the date at run time.
+on:
+  schedule:
+    - cron: '0 15 1 12 *' # seed: Dec 1, 15:00 UTC (10:00 ET)
+    - cron: '0 1 1 1 *'   # check: Jan 1, 01:00 UTC (Dec 31, 20:00 ET)
+    - cron: '0 15 2 1 *'  # cleanup: Jan 2, 15:00 UTC
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'Phase (auto = from the date)'
+        type: choice
+        options: [auto, seed, check, cleanup]
+        default: auto
+      dry:
+        description: 'Dry run (no payments, no refunds)'
+        type: boolean
+        default: false
+
+# Own group: the time-critical check must never be cancelled as a superseded pending run of the daily group.
+concurrency:
+  group: qa-year-end
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  year-end:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: automation
+    env:
+      CI: 'true'
+      QA_YEARLY: '1'
+      QA_SKIP_REFUNDS: '1' # teardown must not refund another run's automation-alias gifts
+      QA_YEAR_END_PHASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.phase != 'auto') && inputs.phase || '' }}
+      QA_YEAR_END_DRY: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry) && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write .env from repository secrets
+        working-directory: .
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          node -e '
+            const s = JSON.parse(process.env.SECRETS_JSON);
+            const lines = Object.entries(s).filter(([k]) => !/^(github_token|ACTIONS_)/i.test(k)).map(([k, v]) => `${k}:${v}`);
+            require("fs").writeFileSync(".env", lines.join("\n") + "\n", { mode: 0o600 });
+          '
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the year-end phase
+        run: npx playwright test --project=yearly --workers=1
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-year-end-reports-${{ github.run_number }}
+          path: automation/reports/
+          retention-days: 400
+
+      - name: Remove .env and sessions
+        if: always()
+        working-directory: .
+        run: rm -f .env && rm -rf automation/.auth

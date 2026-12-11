@@ -55,7 +55,8 @@ export default async function globalTeardown() {
       await page.goto('/admin/beneficiaries'); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
       const rows = await page.locator('main tbody tr').evaluateAll(trs => trs.map(tr => ({
         text: (tr as HTMLElement).innerText.replace(/\s+/g, ' '), href: tr.querySelector('a[href^="/admin/beneficiaries/"]')?.getAttribute('href') || '' })));
-      const candidates = rows.filter(r => r.href && r.text.includes('QA Test Organization') && !/ Rejected /.test(r.text) && !/SP-62D428DF|SP-36F302C6/.test(r.text));
+      // Also this run's "QA Reg <stamp>" org: TC-OP-15-001 (registration-lifecycle.spec.ts) publishes one e2e child there.
+      const candidates = rows.filter(r => r.href && (r.text.includes('QA Test Organization') || r.text.includes(`QA Reg ${stamp}`)) && !/ Rejected /.test(r.text) && !/SP-62D428DF|SP-36F302C6/.test(r.text));
       const bns: string[] = [];
       for (const r of candidates) {
         await page.goto(r.href); await page.waitForLoadState('load');
@@ -69,6 +70,7 @@ export default async function globalTeardown() {
       const retired = ids.length ? await retireProbeBeneficiaries(page, new RegExp(ids.join('|'))) : { changed: 0 };
       const sps = ids.length ? await deactivateProbeSponsorships(page, ids) : 0;
       const subs = await returnProbeSubmissions(page, env.ORG_LEGAL_NAME, mark);
+      if (s.href) subs.push(...await returnProbeSubmissions(page, `QA Reg ${stamp}`, mark));
       console.log(`[teardown] lifecycle: beneficiaries ${ids.join(', ') || '-'} (${retired.changed} retired), sponsorships set inactive: ${sps}, submissions returned: ${subs.join(', ') || '-'}`);
     });
     // Temporary admin users from this run (qa_tmp_, qa_tmpx_, qa_tmpm_ (MFA), qa_short_ + <short>) → soft delete; Finance → default.
@@ -161,7 +163,7 @@ export default async function globalTeardown() {
     // Gifts the site has not credited yet (e.g. the Stripe webhook was not acknowledged, NOTES 2026-12-09) cannot be
     // refunded yet: they are carried over in barakah-donor-payments-carry.json and retried by every later teardown.
     await step('QA donor run gifts', async () => {
-      type G = { dn: string; kind: string; session?: string; sub?: string; sps?: string; since?: number };
+      type G = { dn: string; kind: string; session?: string; sub?: string; sps?: string; since?: number; pis?: string[] };
       const file = path.join(os.tmpdir(), `barakah-donor-payments-${runId}.json`);
       const carryFile = path.join(os.tmpdir(), 'barakah-donor-payments-carry.json');
       const carried = (fs.existsSync(carryFile) ? JSON.parse(fs.readFileSync(carryFile, 'utf8')) : []) as G[];
@@ -197,6 +199,11 @@ export default async function globalTeardown() {
       fs.writeFileSync(carryFile, JSON.stringify([...now.filter(g => !seen.has(g.dn)), ...keep]));
       const subs: string[] = [];
       if (hasStripeSandbox()) for (const g of run) if (g.sub) subs.push(`${g.sub.slice(0, 12)}…:${await stripe.cancelSubscription(g.sub).catch(e => String(e.message).slice(0, 60))}`);
+      // Renewal charges billed by TC-AP-04-016 / TC-DP-09-007 (owner decision 2026-12-11) that the site never recorded
+      // (no 'renewal' ledger row this run): refunded in Stripe, since the ledger can't refund them.
+      const pis: string[] = [];
+      if (hasStripeSandbox() && !run.some(g => g.kind === 'renewal')) for (const g of run) for (const pi of g.pis ?? []) pis.push(`${pi.slice(0, 10)}…:${await stripe.refundPaymentIntent(pi).catch(e => String(e.message).slice(0, 60))}`);
+      if (pis.length) console.log(`[teardown] QA donor renewal charges not in the ledger: ${pis.join(', ')}`);
       console.log(`[teardown] QA donor run gifts refunded: ${done.join(', ') || '-'}; not credited yet, carried over: ${keep.map(g => g.dn).join(', ') || '-'}; sessions expired: ${expired.join(', ') || '-'}; subscriptions: ${subs.join(', ') || '-'}`);
     });
     await step('QA sandbox gifts refunded', async () => {

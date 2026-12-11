@@ -4,10 +4,11 @@ import path from 'path';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
-import { ADMIN_STATE } from '../../src/config/paths';
+import { ADMIN_STATE, DONOR_STATE } from '../../src/config/paths';
 import { orgPage } from '../../src/support/sessions';
-import { OrgChildrenPage, OrgDocumentsPage, OrgForgotPasswordPage, OrgLoginPage, OrgMessagesPage, OrgPortalPage, OrgRegisterPage, ORG_NAV, ORG_ROUTES } from '../../src/pages/org/OrgPages';
-import { adminSession, AdminPage, AuditTrailPage, DistributionsPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
+import { OrgChildrenPage, OrgDocumentsPage, OrgForgotPasswordPage, OrgLoginPage, OrgMessagesPage, OrgPortalPage, OrgRegisterPage, OrgUpdatesPage, ORG_NAV, ORG_ROUTES } from '../../src/pages/org/OrgPages';
+import { adminSession, AdminPage, AuditTrailPage, clickAndSave, DistributionsPage, RecipientDetailPage, RecipientsPage, type DistributionRow } from '../../src/pages/admin/AdminPages';
+import { DISTRIBUTION_AMOUNT } from '../../src/data/float';
 import { pdf } from '../../src/data/files';
 import { buildMultipart, captureAction, parseMultipart, replay, type CapturedAction } from '../../src/utils/multipart';
 
@@ -26,7 +27,10 @@ const STATE_FILE = path.join(os.tmpdir(), `barakah-org-write-${RUN_ID}.json`);
 type State = {
   email?: string; password?: string; legal?: string; href?: string; ro?: string; posts?: number; dueBefore?: number; approvedBefore?: number;
   preApprove?: { approved: number; due: number; waiting: number }; offeredWhilePending?: boolean;
+  e2e?: E2E; ds?: DistributionRow;
 };
+/** TC-OP-15-001 records (story marker "[lifecycle-<stamp>]": global teardown's "lifecycle children" step retires them). */
+type E2E = { subHref?: string; sp?: string; bn?: string; bnHref?: string; sponHref?: string; sps?: string; updHref?: string; quarter?: string; approved?: boolean; cleaned?: boolean };
 const load = (): State => (fs.existsSync(STATE_FILE) ? JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) : {});
 const save = (s: Partial<State>) => fs.writeFileSync(STATE_FILE, JSON.stringify({ ...load(), ...s }));
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });
@@ -39,6 +43,16 @@ const week = Math.ceil(((+new Date() - +new Date(new Date().getFullYear(), 0, 1)
 const LONG_PASSWORD = process.env.QA_LONG_PASSWORD ? process.env.QA_LONG_PASSWORD === '1' : week % 2 === 1;
 const XSS_CONTACT = 'QA <img src=x onerror=alert(1)> "><script>alert(1)</script>';
 const legalName = `QA Reg ${STAMP} বারাকাহ এতিমখানা برکت یتیم خانہ`;
+// TC-OP-15-001: the child carries the submission-lifecycle marker so the same teardown safety net retires it.
+const E2E_MARK = `[lifecycle-${STAMP}]`;
+const E2E_STORY = `QA TEST PROFILE - not a real child ${E2E_MARK} e2e. Automated weekly check, please do not sponsor.`;
+const E2E_PRIVATE = `QA E2E Private ${STAMP}`;
+const E2E_UPDATE = `QA TEST update ${E2E_MARK} e2e partner-onboarding check (not real progress).`;
+const E2E_MSG = `QA e2e message to sponsor ${STAMP} (automated test).`;
+const FORBIDDEN = /SP-62D428DF|SUB-7CF2500B|RO-480641A1|SP-36F302C6/;
+// TC-AP-05-024: one distribution per run to this run's org, paid from the QA float.
+const DS_PURPOSE = `QA ${STAMP} suspended-org distribution test (not a real transfer)`;
+const squash = (t: string) => t.replace(/\s+/g, ' ');
 
 function requireOrg(): Required<Pick<State, 'email' | 'password' | 'href'>> & State {
   const s = load();
@@ -91,6 +105,48 @@ async function organizationsWaiting(page: Page): Promise<number> {
 async function offeredForDistribution(page: Page): Promise<boolean> {
   const d = new DistributionsPage(page); await d.open();
   return (await d.optionTexts(d.org)).some(o => o.includes(load().ro!));
+}
+async function settle(page: Page) { await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined); }
+async function setSponsorship(page: Page, href: string, status: 'sponsored' | 'inactive'): Promise<string> {
+  await page.goto(`${href}?edit=1`); await settle(page);
+  const ef = page.locator('main form', { has: page.locator('[name="status"]') });
+  await ef.locator('[name="status"]').selectOption(status);
+  await clickAndSave(page, ef.locator('button[type="submit"]').last());
+  await page.goto(href); await settle(page);
+  return squash(await page.locator('main').innerText()).match(/Status (\w+)/)?.[1] ?? '';
+}
+async function setBeneficiary(page: Page, href: string, v: Record<string, string>) {
+  await page.goto(`${href}?edit=1`); await settle(page);
+  const f = page.locator('main form', { has: page.getByRole('button', { name: 'Save changes' }) });
+  for (const [name, value] of Object.entries(v)) await f.locator(`[name="${name}"]`).selectOption(value);
+  await clickAndSave(page, f.getByRole('button', { name: 'Save changes' }));
+}
+/** The verified QA donor's portal (saved session from setup). */
+async function donorPage(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
+  test.skip(!fs.existsSync(DONOR_STATE), 'Blocked: QA donor not signed in');
+  const ctx = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
+  const page = await ctx.newPage();
+  await page.goto('/portal'); await settle(page);
+  test.skip(new URL(page.url()).pathname.startsWith('/portal/login'), 'Blocked: QA donor session expired');
+  return { ctx, page };
+}
+async function portalText(page: Page, url: string): Promise<string> {
+  await page.goto(`${url}?qa=${Date.now()}`); await settle(page);
+  return squash(await page.locator('main').innerText());
+}
+/** This run's e2e child submission, from the org record's "Waiting for staff" links (the global list is capped). */
+async function findSubmission(page: Page, s: State): Promise<string | null> {
+  for (let i = 0; i < 6; i++) {
+    await page.goto(s.href!); await settle(page);
+    await page.getByRole('heading', { name: 'Due-diligence status' }).waitFor({ timeout: 30_000 }).catch(() => undefined);
+    const hrefs = [...new Set(await page.locator('main a[href^="/admin/beneficiaries/submissions/"]').evaluateAll(as => as.map(x => x.getAttribute('href')!)))];
+    for (const h of hrefs) {
+      await page.goto(h); await settle(page);
+      if ((await page.locator('main').innerText()).includes(`${E2E_MARK} e2e.`)) return h;
+    }
+    await page.waitForTimeout(5000);
+  }
+  return null;
 }
 /** Counters and the Distributions recipient list right before this run's org is approved (TC-AP-02-011, TC-AP-18-011). */
 async function snapshotBeforeApproval(browser: Browser) {
@@ -211,6 +267,20 @@ test.describe('Registration (one new QA org per run)', () => {
     expect.soft(c.due, 'Overview "in due diligence" +1').toBe((s.dueBefore ?? 0) + 1);
     const audit = new AuditTrailPage(a.page); await audit.open();
     expect((await audit.rows().allInnerTexts()).slice(0, 30).join('\n')).toMatch(/Organization registered/i);
+    await a.ctx.close();
+  });
+
+  test(...tc('TC-AP-02-004', 'org half: Overview "in due diligence" right before and after this run\'s registration (other specs may register orgs in parallel: ≥ +1) and the org listed as pending; donor half in donor-signup'), async ({ browser }) => {
+    const s = requireOrg();
+    test.skip(s.dueBefore === undefined || Number.isNaN(s.dueBefore), 'Blocked: no Overview snapshot from before the registration');
+    const a = await admin(browser);
+    const c = await overviewCounts(a.page);
+    const r = new RecipientsPage(a.page); await r.open();
+    const row = (await r.row(`QA Reg ${STAMP}`).innerText()).replace(/\s+/g, ' ');
+    evidence(`Overview "in due diligence" ${s.dueBefore} → ${c.due} (approved ${s.approvedBefore} → ${c.approved}); list row: ${row.replace(/\S+@\S+/g, '<email>').slice(0, 120)}`);
+    expect(row, 'new org listed as pending').toMatch(/Pending/i);
+    expect(c.due - s.dueBefore!, 'Overview "in due diligence" +1').toBeGreaterThanOrEqual(1);
+    expect.soft(c.approved, 'approved count unchanged by a registration (admin-records may move a QA Adm org in parallel)').toBe(s.approvedBefore);
     await a.ctx.close();
   });
 
@@ -380,6 +450,182 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await a.ctx.close();
   });
 
+  test(...tc('TC-OP-15-001', 'this run\'s new org end to end: registered (TC-OP-01-009) → Compliance approval (TC-OP-04-003) → QA TEST PROFILE child → admin approval with consent → public → sponsorship for the QA donor → quarterly update → approval → the donor sees it; child retired and sponsorship inactive in finally (SMTP half: email-flows)'), async ({ browser, request }) => {
+    test.setTimeout(15 * 60_000);
+    const s = requireOrg();
+    const a = await admin(browser);
+    expect(await (await orgDetail(a.page)).status(), 'steps 1–2: org registered and approved').toBe('Approved');
+    let e = load().e2e ?? {};
+    const put = (p: E2E) => { e = { ...e, ...p }; save({ e2e: e }); };
+    const steps: string[] = [];
+    try {
+      // 3. The new org signs in and submits a child.
+      if (!e.subHref) {
+        const o = await orgSignIn(browser, s.email, s.password);
+        expect(o.ok, `org signs in: ${o.message}`).toBe(true);
+        const c = new OrgChildrenPage(o.page); await c.open();
+        await o.page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+        await c.fillValid({ consent: pdf(`QA consent ${E2E_MARK} e2e`, `lifecycle-${STAMP}-e2e-consent.pdf`) }, E2E_STORY);
+        await c.field('fullLegalName').fill(E2E_PRIVATE);
+        const rows = o.page.locator('main table tbody tr'); const before = await rows.count();
+        await c.submitForReview.click();
+        await expect.poll(async () => { await o.page.reload(); return rows.count(); }, { timeout: 60_000, intervals: [3000] }).toBeGreaterThan(before);
+        const orgRow = (await rows.first().innerText()).replace(/\s+/g, ' ');
+        await o.ctx.close();
+        const sub = await findSubmission(a.page, s);
+        expect(sub, 'step 3: submission waiting on the org record').toBeTruthy();
+        put({ subHref: sub! });
+        steps.push(`3 org row "${orgRow.slice(0, 80)}"`);
+      }
+      // 4. Admin approves it with consent verified.
+      if (!e.sp) {
+        await a.page.goto(e.subHref!); await settle(a.page);
+        const pending = squash(await a.page.locator('main').innerText());
+        expect(pending, 'admin sees the org\'s submission').toContain(`QA Reg ${STAMP}`);
+        const f = a.page.locator('main form', { has: a.page.getByRole('button', { name: 'Approve', exact: true }) });
+        await f.locator('[name="consentVerified"]').check();
+        await f.locator('[name="publicSponsorshipId"]').fill('');
+        await clickAndSave(a.page, f.getByRole('button', { name: 'Approve', exact: true }));
+        await a.page.goto(e.subHref!); await settle(a.page);
+        const sp = squash(await a.page.locator('main').innerText()).match(/Approved identifier (SP-[0-9A-F]{8})/)?.[1];
+        expect(sp, 'step 4: approved with a generated SP id').toBeTruthy();
+        expect(sp!).not.toMatch(FORBIDDEN);
+        put({ sp });
+        await a.page.goto('/admin/beneficiaries'); await settle(a.page);
+        const tr = a.page.locator('main tbody tr', { hasText: sp! }).first();
+        put({ bn: squash(await tr.innerText()).match(/BN-[0-9A-F]{8}/)?.[0], bnHref: (await tr.locator('a[href^="/admin/beneficiaries/"]').first().getAttribute('href'))! });
+        steps.push(`4 ${sp} / ${e.bn}: ${squash(await tr.innerText()).slice(0, 140)}`);
+      }
+      // 5. Public.
+      let pub = await request.get(`/sponsor-a-child/${e.sp}?v=${Date.now()}`, { maxRedirects: 0 });
+      for (let i = 0; i < 12 && pub.status() !== 200; i++) { await a.page.waitForTimeout(10_000); pub = await request.get(`/sponsor-a-child/${e.sp}?v=${Date.now()}`, { maxRedirects: 0 }); }
+      const pubHtml = await pub.text();
+      steps.push(`5 public page HTTP ${pub.status()}, story shown ${pubHtml.includes(E2E_MARK)}`);
+      expect(pub.status(), 'step 5: child page public').toBe(200);
+      expect(pubHtml, 'private name not public').not.toContain(E2E_PRIVATE);
+      // 6. Sponsorship for the QA donor (awaiting → sponsored).
+      if (!e.sponHref) {
+        await new AdminPage(a.page, '/admin/sponsorships/new').open(); await settle(a.page);
+        const f = a.page.locator('main form', { has: a.page.getByRole('button', { name: 'Create sponsorship' }) });
+        const label = (await f.locator('[name="beneficiaryId"] option').allInnerTexts()).find(o => o.includes(e.bn!));
+        expect(label, `${e.bn} offered for a sponsorship`).toBeTruthy();
+        await f.locator('[name="beneficiaryId"]').selectOption({ label: label!.trim() });
+        await f.locator('[name="donorLookup"]').fill(env.DONOR_EMAIL);
+        await f.locator('[name="monthlyAmount"]').fill('30');
+        await f.locator('[name="frequency"]').selectOption('monthly');
+        await f.locator('[name="status"]').selectOption('awaiting');
+        await f.locator('[name="consentStatus"]').selectOption('verified');
+        await f.locator('[name="startDate"]').fill(new Date().toISOString().slice(0, 10));
+        await f.locator('[name="approvalStage"]').fill(`QA ${E2E_MARK} e2e partner onboarding probe`);
+        await clickAndSave(a.page, f.getByRole('button', { name: 'Create sponsorship' }));
+        const rowLoc = a.page.locator('main tr', { hasText: e.sp! }).filter({ hasText: /Awaiting/ }).first();
+        await expect.poll(async () => { await a.page.goto('/admin/sponsorships'); await settle(a.page); return rowLoc.count(); }, { timeout: 60_000, intervals: [5000] }).toBeGreaterThan(0);
+        const href = (await rowLoc.locator('a[href^="/admin/sponsorships/"]').first().getAttribute('href'))!;
+        await a.page.goto(href); await settle(a.page);
+        put({ sponHref: href, sps: squash(await a.page.locator('main').innerText()).match(/SPS-[0-9A-F]{8}/)?.[0] });
+        const st = await setSponsorship(a.page, href, 'sponsored');
+        steps.push(`6 ${e.sps} ${st}`);
+        expect(st, 'step 6: sponsorship active').toMatch(/Sponsored/i);
+      }
+      // 7. The org posts a quarterly update for its child.
+      if (!e.updHref) {
+        const o = await orgSignIn(browser, s.email, s.password);
+        await new OrgUpdatesPage(o.page).open(); await settle(o.page);
+        const form = o.page.locator('main form', { has: o.page.getByRole('button', { name: 'Submit update' }) });
+        const opt = (await form.locator('select[name="beneficiaryId"] option').allInnerTexts()).find(x => x.includes(e.sp!));
+        expect(opt, `step 7: ${e.sp} offered in the org's update picker`).toBeTruthy();
+        await form.locator('select[name="beneficiaryId"]').selectOption({ label: opt!.trim() });
+        await form.locator('select[name="quarter"]').selectOption({ index: 0 });
+        put({ quarter: await form.locator('select[name="quarter"]').inputValue() });
+        await form.locator('textarea[name="progress"]').fill(E2E_UPDATE);
+        await form.locator('textarea[name="sponsorMessage"]').fill(E2E_MSG);
+        await form.getByRole('button', { name: 'Submit update' }).click();
+        await expect(o.page.locator('main')).toContainText(E2E_MARK, { timeout: 30_000 });
+        await o.ctx.close();
+        await new AdminPage(a.page, '/admin/beneficiaries/updates').open(); await settle(a.page);
+        for (const h of await a.page.locator('main a[href^="/admin/beneficiaries/updates/"]').evaluateAll(as => as.map(x => x.getAttribute('href')!))) {
+          await a.page.goto(h); await settle(a.page);
+          if ((await a.page.locator('main').innerText()).includes(E2E_UPDATE)) { put({ updHref: h }); break; }
+        }
+        expect(e.updHref, 'step 7: update waiting in admin').toBeTruthy();
+        const d = await donorPage(browser);
+        const hidden = !squash(await d.page.locator('main').innerText()).includes(E2E_UPDATE) && !(await portalText(d.page, '/portal/sponsorships')).includes(E2E_UPDATE);
+        steps.push(`7 update ${e.quarter} waiting; hidden from the donor before approval: ${hidden}`);
+        expect(hidden, 'pending update hidden from the sponsor').toBe(true);
+        await d.ctx.close();
+      }
+      // 8. Admin approves it.
+      if (!e.approved) {
+        await a.page.goto(e.updHref!); await settle(a.page);
+        await clickAndSave(a.page, a.page.getByRole('button', { name: 'Approve', exact: true }));
+        await a.page.goto(e.updHref!); await settle(a.page);
+        await expect(a.page.locator('main')).toContainText(/Approved/);
+        put({ approved: true });
+        steps.push('8 update approved');
+      }
+      // 9. The sponsor sees it, with no private data.
+      const d = await donorPage(browser);
+      let spons = '';
+      await expect.poll(async () => { spons = await portalText(d.page, '/portal/sponsorships'); return spons.includes(E2E_UPDATE); },
+        { message: 'step 9: approved update shown to the sponsor', timeout: 120_000, intervals: [10_000] }).toBe(true);
+      steps.push(`9 donor sees the update next to ${e.sps}: ${spons.includes(e.sps ?? '§')}; message ${spons.includes(E2E_MSG)}`);
+      expect(spons, 'private name not shown to the sponsor').not.toContain(E2E_PRIVATE);
+      expect(spons, 'guardian info not shown to the sponsor').not.toContain('QA test data, not a real guardian');
+      await d.ctx.close();
+      // Audit: one entry per step.
+      const audit = new AuditTrailPage(a.page); await audit.open(); await settle(a.page);
+      const rows = (await audit.rows().allInnerTexts()).map(squash);
+      const want: [string, RegExp][] = [
+        ['registration', /Organization registered/i],
+        ['Compliance approval', /Pending due diligence → Approved/],
+        ['child approved', /submission.*approv|approv.*(submission|beneficiar|child)/i],
+        ['sponsorship created', /sponsorship.*(created|added)|(created|added).*sponsorship/i],
+        ['update approved', /update.*approv|approv.*update/i],
+      ];
+      const hits = want.map(([k, re]) => `${k}: ${rows.find(r => re.test(r))?.slice(0, 110) ?? 'MISSING'}`);
+      steps.push(`audit (newest ${rows.length}) ${hits.join(' || ')}`);
+      for (const [k, re] of want) expect.soft(rows.some(r => re.test(r)), `audit entry: ${k}`).toBe(true);
+    } finally {
+      const done: string[] = [];
+      e = load().e2e ?? {};
+      if (e.sponHref) done.push(`sponsorship ${e.sps} → ${await setSponsorship(a.page, e.sponHref, 'inactive').catch(x => String(x).slice(0, 60))}`);
+      if (e.bnHref) {
+        await setBeneficiary(a.page, e.bnHref, { approvalStatus: 'rejected', eligibilityStatus: 'ineligible', consentStatus: 'missing' }).catch(() => undefined);
+        await a.page.goto('/admin/beneficiaries'); await settle(a.page);
+        done.push(`beneficiary ${e.bn}: ${squash(await a.page.locator('main tbody tr', { hasText: e.sp! }).first().innerText().catch(() => '?')).slice(0, 120)}`);
+      }
+      put({ cleaned: true });
+      evidence(`${steps.join(' | ')}${done.length ? ` || clean-up: ${done.join('; ')}` : ''}`.replace(/\S+@\S+/g, '<email>'));
+      await a.ctx.close();
+    }
+  });
+
+  // Own describe: the suspended half below has the same TC title, and titles must be unique per describe.
+  test.describe('Distribution to the approved org (record half)', () => {
+  test(...tc('TC-AP-05-024', `record: one $${DISTRIBUTION_AMOUNT} Education distribution to this run's approved org from the QA float (owner decision 2026-12-11); the suspended half runs after TC-OP-04-005`), async ({ browser }) => {
+    const s = requireOrg();
+    const a = await admin(browser);
+    const d = new DistributionsPage(a.page); await d.open();
+    const avail = await d.available('Education');
+    test.skip(avail < Number(DISTRIBUTION_AMOUNT), `Blocked: Education has $${avail.toFixed(2)} available; the QA float is exhausted (src/data/float.ts)`);
+    const label = (await d.optionTexts(d.org)).find(o => o.includes(s.ro!));
+    expect(label, 'approved org offered').toBeTruthy();
+    const today = (await d.form.locator('[name="issuedOn"]').getAttribute('max')) || new Date().toISOString().slice(0, 10);
+    await d.fill({ org: label!.trim(), fund: 'Education', amount: DISTRIBUTION_AMOUNT, purpose: DS_PURPOSE, issuedOn: today, method: 'Bank transfer' });
+    const saved = a.page.waitForResponse(r => r.request().method() === 'POST', { timeout: 30_000 });
+    await d.submit.click();
+    await saved; await a.page.waitForLoadState('load');
+    await expect(a.page.getByText('Distribution recorded. The organization can now confirm receipt.')).toBeVisible();
+    const row = await d.rowWith(DS_PURPOSE);
+    evidence(`Education available before $${avail.toFixed(2)}; row: ${row ? Object.values(row).join(' | ') : 'none'}`);
+    expect(row, 'row recorded').toBeTruthy();
+    expect(row!.org).toContain(s.ro!);
+    expect(row!.amount).toBe(`$${DISTRIBUTION_AMOUNT}`);
+    save({ ds: row! });
+    await a.ctx.close();
+  });
+  });
+
   test(...tc('TC-OP-02-021', 'switch off while the org is signed in; reset half checks the neutral response only (no mailbox)', ['TC-AP-08-021']), async ({ browser }) => {
     const s = requireOrg();
     const o = await orgSignIn(browser, s.email, s.password);
@@ -493,6 +739,21 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await o.ctx.close();
     const a = await admin(browser);
     expect.soft(await offeredForDistribution(a.page), 'suspended org selectable for distributions').toBe(false);
+    await a.ctx.close();
+  });
+
+  test(...tc('TC-AP-05-024', 'suspended half: the org that received this run\'s distribution is not selectable any more; its DS row and receipt state are unchanged'), async ({ browser }) => {
+    const s = requireOrg();
+    test.skip(!s.ds, 'Blocked: no distribution was recorded to this run\'s org (TC-AP-05-024 record half)');
+    const a = await admin(browser);
+    const status = await (await orgDetail(a.page)).status();
+    const d = new DistributionsPage(a.page); await d.open();
+    const offered = (await d.optionTexts(d.org)).some(o => o.includes(s.ro!));
+    const row = (await d.rows()).find(r => r.id === s.ds!.id) ?? null;
+    evidence(`org status ${status}; offered: ${offered}; DS row before ${Object.values(s.ds!).join(' | ')}; now ${row ? Object.values(row).join(' | ') : 'missing'}`);
+    expect(status).toBe('Suspended');
+    expect(offered, 'suspended org not selectable for new distributions').toBe(false);
+    expect(row, 'existing distribution still listed').toEqual(s.ds);
     await a.ctx.close();
   });
 
