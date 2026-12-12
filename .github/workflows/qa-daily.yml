@@ -1,16 +1,24 @@
 name: QA daily regression
 
-# DECISION 2026-12-12 (owner): the scheduled runs are paused for now. Instead EVERY push to main runs the whole suite:
-# regression (daily projects) -> security (lockout / rate limits) -> weekly write flows (org-write). Each job uploads its own
-# report artifact. The old daily schedule below is commented out, not removed: uncomment it to bring it back.
+# DECISION 2026-12-12 (owner): the regular scheduled runs are paused. ONE full run is scheduled for 13 Dec 2026 (and any manual start):
+# regression (daily projects) -> security (lockout / rate limits) -> weekly write flows (org-write) -> combined report (ONE dashboard,
+# xlsx and bug report for all three, artifact qa-full-report-N). Each job also uploads its own report (no traces / Playwright HTML,
+# screenshots kept) to keep storage small. The old daily schedule below is commented out, not removed: uncomment it to bring it back.
 # (Original: Runs the Playwright suite once a day, on every push to main, and on demand.) Reports are uploaded as an artifact:
 # dashboard.html, test-report.xlsx, bug-report.html/.md, Playwright traces.
 on:
-  # schedule:  # paused 2026-12-12 (see the note at the top)
+  # ONE-OFF full run (owner decision 2026-12-12): tomorrow, 13 Dec 2026, 06:00 UTC (12:00 in Bangladesh), once the artifact
+  # storage quota has been recalculated. The `gate` job below refuses any other date, so this cron does nothing in 2027.
+  # After the run, comment it out again (or delete it).
+  schedule:
+    - cron: '0 6 13 12 *'
+  # Paused 2026-12-12 (each push started a ~7 h run). Uncomment to run the full suite on every push to main again.
+  # push:
+  #   branches: [main] # a fresh run (and bug report) for every change that lands on main
+  # Original daily schedule, paused 2026-12-12 (uncomment to restore):
+  # schedule:
   #   - cron: '0 3 * * *' # 03:00 UTC daily (09:00 in Bangladesh, 22:00/23:00 US Eastern the day before)
-  push:
-    branches: [main] # a fresh run (and bug report) for every change that lands on main
-  workflow_dispatch:
+  workflow_dispatch: # manual start from the Actions tab (always allowed)
 
 concurrency:
   group: qa-daily
@@ -20,7 +28,19 @@ permissions:
   contents: read
 
 jobs:
+  # Lets the one-off cron run on 13 Dec 2026 only (a cron cannot name a year). Manual starts always pass.
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - id: g
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%F)" != "2026-12-13" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "Not the planned date; skipping."; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
+
   regression:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 75 # 484 daily tests since 2026-12-09 (30 min locally with 3 workers; 43 min on CI on 2026-12-09)
     defaults:
@@ -81,10 +101,16 @@ jobs:
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
+        continue-on-error: true # a storage-quota problem must not hide the test result
         with:
           name: qa-reports-${{ github.run_number }}
-          path: automation/reports/
-          retention-days: 30
+          path: |
+            automation/reports/
+            !automation/reports/**/artifacts/**
+            !automation/reports/**/playwright-html/**
+            !automation/reports/**/*.zip
+            !automation/reports/**/*.webm
+          retention-days: 7
 
       - name: Remove .env and sessions
         if: always()
@@ -95,9 +121,9 @@ jobs:
   # so they run after the regression job, never in parallel with it. ~35 min, most of it waiting out the cool-downs.
   # Not on push: it locks the QA accounts for ~15 min each time.   <- original rule, paused 2026-12-12: now also runs on push
   security:
-    needs: regression
+    needs: [gate, regression]
     # if: always() && github.event_name != 'push'
-    if: always()
+    if: always() && needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -138,10 +164,16 @@ jobs:
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
+        continue-on-error: true # a storage-quota problem must not hide the test result
         with:
           name: qa-security-reports-${{ github.run_number }}
-          path: automation/reports/
-          retention-days: 30
+          path: |
+            automation/reports/
+            !automation/reports/**/artifacts/**
+            !automation/reports/**/playwright-html/**
+            !automation/reports/**/*.zip
+            !automation/reports/**/*.webm
+          retention-days: 7
 
       - name: Remove .env and sessions
         if: always()
@@ -151,8 +183,8 @@ jobs:
   # Weekly record-creating flows (moved here from qa-weekly.yml on 2026-12-12 so a push to main runs everything).
   # Runs last: after the security job's account lockouts have cooled down. ~5 h, one worker.
   org-write:
-    needs: security
-    if: always()
+    needs: [gate, security]
+    if: always() && needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 330 # 422 tests on one worker (payments, email links, throttle waits); GitHub-hosted cap is 360
     defaults:
@@ -193,12 +225,72 @@ jobs:
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
+        continue-on-error: true # a storage-quota problem must not hide the test result
         with:
           name: qa-weekly-reports-${{ github.run_number }}
-          path: automation/reports/
-          retention-days: 60
+          path: |
+            automation/reports/
+            !automation/reports/**/artifacts/**
+            !automation/reports/**/playwright-html/**
+            !automation/reports/**/*.zip
+            !automation/reports/**/*.webm
+          retention-days: 7
 
       - name: Remove .env and sessions
         if: always()
         working-directory: .
         run: rm -f .env && rm -rf automation/.auth
+
+  # ONE report for the three runs above: downloads each job's report, merges the results.json files and writes a single
+  # dashboard.html / test-report.xlsx / bug-report.{html,md}. A job whose upload failed is listed as missing in the report.
+  combined-report:
+    needs: [gate, regression, security, org-write]
+    if: always() && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: automation
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download the three reports
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: qa-*reports-${{ github.run_number }}
+          path: automation/parts
+
+      - name: Merge into one report
+        run: mkdir -p merged && npm run -s report:merge -- parts merged/run-full-${{ github.run_number }}
+
+      - name: Job summary
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs"); const d = JSON.parse(fs.readFileSync("merged/run-full-${{ github.run_number }}/results.json", "utf8"));
+            const t = d.totals;
+            const lines = ["## QA full report (all three jobs merged)", "",
+              "| Tests | Passed | Failed | Flaky | Skipped | Pass rate | Bugs |", "|---|---|---|---|---|---|---|",
+              `| ${t.total} | ${t.passed} | ${t.failed} | ${t.flaky} | ${t.skipped + t.notRun} | ${t.passRate}% | ${d.bugs.length} |`, ""];
+            for (const n of d.run.setupErrors) lines.push("- " + n);
+            lines.push("", "Download **qa-full-report-${{ github.run_number }}** for dashboard.html, test-report.xlsx and bug-report.html.");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload the combined report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-full-report-${{ github.run_number }}
+          path: automation/merged/
+          retention-days: 30

@@ -15,7 +15,8 @@
     "test:org-write": "node scripts/run-org-write.cjs",
     "test:yearly": "node scripts/run-yearly.cjs",
     "report:open": "node scripts/open-latest.cjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "report:merge": "tsc reporters/merge-reports.ts --outDir .merge-build --module commonjs --target es2020 --esModuleInterop --skipLibCheck --resolveJsonModule && node .merge-build/merge-reports.js"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

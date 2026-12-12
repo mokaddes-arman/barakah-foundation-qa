@@ -7,3 +7,4 @@ playwright-report/
 automation/.auth/
 automation/reports/
 .claude/settings.local.json
+.merge-build/

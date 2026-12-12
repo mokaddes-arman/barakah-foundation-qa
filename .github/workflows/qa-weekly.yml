@@ -60,8 +60,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: qa-weekly-reports-${{ github.run_number }}
-          path: automation/reports/
-          retention-days: 60
+          path: |
+            automation/reports/
+            !automation/reports/**/artifacts/**
+            !automation/reports/**/playwright-html/**
+            !automation/reports/**/*.zip
+          retention-days: 7
 
       - name: Remove .env and sessions
         if: always()
