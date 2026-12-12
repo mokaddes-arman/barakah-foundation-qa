@@ -296,6 +296,21 @@ test.describe('DP-08 / DP-09 / DP-10 Sponsorships, recurring, documents', () => 
     expect(text, 'no private beneficiary data').not.toMatch(/date of birth|guardian name|legal name:/i);
   });
 
+  test(...tc('TC-DP-08-007', 'QA donor holds inactive sponsorship records: each card is labelled inactive and shows no story, update, SP-ID or location (O54/O55)'), async ({ page }) => {
+    await open(page, '/portal/sponsorships');
+    const cards = await page.locator('main article, main li').filter({ hasText: /Sponsorship number SPS-[0-9A-F]{8}/ })
+      .evaluateAll(els => els.map(e => (e as HTMLElement).innerText.replace(/\s+/g, ' ')));
+    test.skip(cards.length === 0, 'No sponsorship cards on the QA donor right now');
+    const inactive = cards.filter(c => /\binactive\b/i.test(c));
+    evidence(`${cards.length} sponsorship cards, ${inactive.length} inactive`);
+    expect(inactive.length, 'QA donor has inactive sponsorship records (unpaid checkouts)').toBeGreaterThan(0);
+    for (const c of cards) {
+      expect(c, 'a card is either inactive or active, never both/neither').toMatch(/\b(inactive|active)\b/i);
+    }
+    const leaks = inactive.filter(c => /SP-[0-9A-F]{8}|Approved update|\bstory\b/i.test(c) && !/will appear once approved/i.test(c));
+    expect.soft(leaks.map(c => c.slice(0, 140)), 'inactive sponsorship still shows the child content (O54)').toEqual([]);
+  });
+
   test(...tc('TC-DP-09-001', 'DN-71642 monthly gift: cancel scheduled until 2027-01-08, then the empty state'), async ({ page }) => {
     await open(page, '/portal/recurring');
     const text = await mainText(page);

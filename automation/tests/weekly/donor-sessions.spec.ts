@@ -206,6 +206,28 @@ test.describe('Donor sign-in, redirects and sign-out (fresh sessions)', () => {
     expect(sess, 'old cookie → no session').toMatch(/^(null)?$/);
   });
 
+  test(...tc('TC-DP-15-016', 'proxy: support-ticket draft typed, session cookie deleted, submit refused, sign in again; a real idle timeout stays manual'), async ({ browser }) => {
+    const d = await donorState(browser);
+    const before = await ticketCount(d.page);
+    const DRAFT = `QA message probe ${MARK} timeout draft, must not be saved.`;
+    const s = await login(browser, '/portal/support');
+    try {
+      expect(s.ok).toBe(true);
+      await s.page.locator('select[name=category]').selectOption({ label: 'Donation Question' });
+      await s.page.locator('textarea[name=body]').first().fill(DRAFT);
+      const warned = await s.page.getByText(/session (will )?expire|still there|stay signed in|extend/i).count();
+      await s.ctx.clearCookies();
+      await s.page.getByRole('button', { name: 'Open ticket' }).click();
+      await s.page.waitForTimeout(4000);
+      const refused = new URL(s.page.url()).searchParams.get('ticket') === null;
+      const body = await s.page.locator('textarea[name=body]').first().inputValue().catch(() => '');
+      evidence(`expiry warning shown: ${warned > 0}; submit refused: ${refused}; draft still in the field after the refusal: ${body === DRAFT}; ticket count unchanged: ${(await ticketCount(d.page)) === before}`);
+      expect(refused, 'no ticket opened without a session').toBe(true);
+      expect(await ticketCount(d.page), 'no ticket saved').toBe(before);
+      expect(warned > 0 || body === DRAFT, 'no warning before expiry and the typed draft is lost (WCAG 2.2.1)').toBe(true);
+    } finally { await s.ctx.close(); await d.ctx.close(); }
+  });
+
   test(...tc('TC-DP-03-022', 'session cookie deleted while a support ticket is typed; the draft is then submitted'), async ({ browser }) => {
     const d = await donorState(browser);
     const before = await ticketCount(d.page);

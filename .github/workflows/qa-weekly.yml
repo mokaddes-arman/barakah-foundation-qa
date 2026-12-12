@@ -2,9 +2,11 @@ name: QA weekly write flows
 
 # Record-creating organization-portal flows (owner decision 2026-11-30: weekly, not daily).
 # Creates labelled QA records on QA Org A/B and one "QA Reg <date>" org that the run closes at the end.
+# PAUSED 2026-12-12 (owner): these flows now run inside qa-daily.yml on every push to main. The Monday schedule is commented
+# out, not removed; uncomment it (and remove the org-write job from qa-daily.yml) to go back to a weekly run.
 on:
-  schedule:
-    - cron: '0 5 * * 1' # Mondays 05:00 UTC, after the daily regression (03:00) and its security job
+  # schedule:
+  #   - cron: '0 5 * * 1' # Mondays 05:00 UTC, after the daily regression (03:00) and its security job
   workflow_dispatch:
 
 concurrency:

@@ -2,7 +2,7 @@ import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
-import { AdminLoginPage, AdminPage, UsersPage } from '../../src/pages/admin/AdminPages';
+import { AdminLoginPage, AdminPage, RecipientsPage, UsersPage } from '../../src/pages/admin/AdminPages';
 
 /**
  * WEEKLY admin session checks on a temporary user "qa_tmp_<short>s" (Donor Support), soft-deleted in `finally`;
@@ -86,5 +86,37 @@ test.describe('AP-19 Admin sessions (temporary user, deleted at the end)', () =>
       }
       await a.ctx.close();
     }
+  });
+});
+
+test.describe('AP-20 Session timeout (proxy: cookies deleted mid-form)', () => {
+  test(...tc('TC-AP-20-020', 'proxy: draft typed in the QA org record (never saved), session cookies deleted, Save refused, QA admin signs in again; a real idle timeout stays manual'), async ({ browser }) => {
+    const { ctx, page } = await admin(browser);
+    const DRAFT = 'QA session-timeout draft (never saved)';
+    try {
+      const r = new RecipientsPage(page); await r.open();
+      const href = await r.detailHrefFor(env.ORG_LEGAL_NAME);
+      expect(href, 'QA org in the recipient list').toBeTruthy();
+      await page.goto(href!); await page.waitForLoadState('load');
+      const form = page.locator('main form', { has: page.getByRole('button', { name: 'Save changes' }) });
+      const field = form.locator('textarea').first();
+      await field.fill(DRAFT);
+      const warned = await page.getByText(/session (will )?expire|still there|stay signed in|extend/i).count();
+      await ctx.clearCookies();
+      await form.getByRole('button', { name: 'Save changes' }).click();
+      await page.waitForURL(/\/admin\/login/, { timeout: 30_000 }).catch(() => undefined);
+      const refused = /\/admin\/login/.test(page.url());
+      if (refused) {
+        await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+        await new AdminLoginPage(page).signIn(env.QA_ADMIN_USER, env.get('QA_ADMIN_PASSWORD'));
+        await page.waitForURL(u => !u.pathname.startsWith('/admin/login'), { timeout: 30_000 });
+      }
+      await page.goto(href!); await page.waitForLoadState('load');
+      const stored = await page.locator('main form textarea').first().inputValue().catch(() => '');
+      evidence(`expiry warning shown: ${warned > 0}; save refused and sent to login: ${refused}; draft kept after re-login: ${stored.includes('QA session-timeout draft')}`);
+      expect(stored, 'the draft was saved by a session-less request').not.toContain('QA session-timeout draft');
+      expect(refused, 'Save without a session is refused').toBe(true);
+      expect(warned > 0, 'no warning before expiry, and the typed draft is lost (WCAG 2.2.1)').toBe(true);
+    } finally { await ctx.close(); }
   });
 });

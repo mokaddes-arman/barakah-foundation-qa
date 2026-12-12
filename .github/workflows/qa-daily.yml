@@ -1,10 +1,13 @@
 name: QA daily regression
 
-# Runs the Playwright suite once a day, on every push to main, and on demand. Reports are uploaded as an artifact:
+# DECISION 2026-12-12 (owner): the scheduled runs are paused for now. Instead EVERY push to main runs the whole suite:
+# regression (daily projects) -> security (lockout / rate limits) -> weekly write flows (org-write). Each job uploads its own
+# report artifact. The old daily schedule below is commented out, not removed: uncomment it to bring it back.
+# (Original: Runs the Playwright suite once a day, on every push to main, and on demand.) Reports are uploaded as an artifact:
 # dashboard.html, test-report.xlsx, bug-report.html/.md, Playwright traces.
 on:
-  schedule:
-    - cron: '0 3 * * *' # 03:00 UTC daily (09:00 in Bangladesh, 22:00/23:00 US Eastern the day before)
+  # schedule:  # paused 2026-12-12 (see the note at the top)
+  #   - cron: '0 3 * * *' # 03:00 UTC daily (09:00 in Bangladesh, 22:00/23:00 US Eastern the day before)
   push:
     branches: [main] # a fresh run (and bug report) for every change that lands on main
   workflow_dispatch:
@@ -90,10 +93,11 @@ jobs:
 
   # Daily lockout / rate-limit checks (docs/qa/07-daily-security-checklist.md). They lock QA accounts on purpose,
   # so they run after the regression job, never in parallel with it. ~35 min, most of it waiting out the cool-downs.
-  # Not on push: it locks the QA accounts for ~15 min each time.
+  # Not on push: it locks the QA accounts for ~15 min each time.   <- original rule, paused 2026-12-12: now also runs on push
   security:
     needs: regression
-    if: always() && github.event_name != 'push'
+    # if: always() && github.event_name != 'push'
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -138,6 +142,61 @@ jobs:
           name: qa-security-reports-${{ github.run_number }}
           path: automation/reports/
           retention-days: 30
+
+      - name: Remove .env and sessions
+        if: always()
+        working-directory: .
+        run: rm -f .env && rm -rf automation/.auth
+
+  # Weekly record-creating flows (moved here from qa-weekly.yml on 2026-12-12 so a push to main runs everything).
+  # Runs last: after the security job's account lockouts have cooled down. ~5 h, one worker.
+  org-write:
+    needs: security
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 330 # 422 tests on one worker (payments, email links, throttle waits); GitHub-hosted cap is 360
+    defaults:
+      run:
+        working-directory: automation
+    env:
+      CI: 'true'
+      QA_ORG_WRITE: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write .env from repository secrets
+        working-directory: .
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          node -e '
+            const s = JSON.parse(process.env.SECRETS_JSON);
+            const lines = Object.entries(s).filter(([k]) => !/^(github_token|ACTIONS_)/i.test(k)).map(([k, v]) => `${k}:${v}`);
+            require("fs").writeFileSync(".env", lines.join("\n") + "\n", { mode: 0o600 });
+          '
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install browsers (Chromium; WebKit for the phone proxies in org-edge-flows)
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Run write flows
+        run: npx playwright test --project=org-write --workers=1
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-weekly-reports-${{ github.run_number }}
+          path: automation/reports/
+          retention-days: 60
 
       - name: Remove .env and sessions
         if: always()
