@@ -9,11 +9,16 @@ name: QA tests
 # Manual start: pick one group in "group" to run only that job (default: all). Expect 6-8 hours for all.
 # A push while a run is going waits for it (one waiting run is kept, the newest); it does not overlap.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
+  # ONE-OFF scheduled run (owner decision 2026-12-13): 14 Dec 2026 05:00 Bangladesh time (UTC+6) = 13 Dec 23:00 UTC.
+  # A cron cannot name a year, so this would fire again on 13 Dec 2027: comment it out after the run.
+  schedule:
+    - cron: '0 23 13 12 *'
+  # PAUSED 2026-12-13 (owner: artifact uploads failed, run postponed): uncomment to run on every push to main again.
+  # push:
+  #   branches: [main]
+  #   paths-ignore:
+  #     - '**.md'
+  #     - 'docs/**'
   workflow_dispatch:
     inputs:
       group:
