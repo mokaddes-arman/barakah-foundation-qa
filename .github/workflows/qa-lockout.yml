@@ -1,17 +1,20 @@
 name: QA lockout and rate limits
 
-# Lockout / rate-limit checks (docs/qa/07-daily-security-checklist.md). They lock QA accounts on purpose (~35 min).
-# Own workflow because it changes shared QA state: it locks QA accounts for ~15 min (lockout) / creates records (write flows).
-# Manual, or called by qa-full-run.yml. Do not start it by hand while another QA workflow is running (it locks QA accounts for ~15 min).
+# Chain position 14 of 21. Each group delivers its OWN artifacts per run; on a push to main the groups run one after another
+# (starts after "QA Audit"; next: QA write flows - org-portal). Manual starts run this group alone.
+# If the artifact upload is blocked by the storage quota, the report goes to the git branch qa-report-parts instead.
 on:
-  workflow_dispatch: # manual start
-  workflow_call: # also called by qa-full-run.yml
+  workflow_run: # starts when the previous group of the chain has finished (any result), only for a chain started by a push
+    workflows: ['QA Audit']
+    types: [completed]
+  workflow_dispatch: # manual start of this group alone (it does not start the rest of the chain)
 
 permissions:
-  contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
+  contents: write
 
 jobs:
   security:
+    if: github.event_name != 'workflow_run' || ((github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_run') && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:

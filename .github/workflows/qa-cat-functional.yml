@@ -1,15 +1,40 @@
 name: QA Functional
 
-# All read-only automated tests tagged @Functional. Manual start only (Actions tab > Run workflow); no schedule.
-# Run the category workflows one at a time.
+# Chain position 1 of 21. Each group delivers its OWN artifacts per run; on a push to main the groups run one after another
+# (first: starts on push; next: QA Security). Manual starts run this group alone.
+# If the artifact upload is blocked by the storage quota, the report goes to the git branch qa-report-parts instead.
 on:
-  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch: # manual start of this group alone (it does not start the rest of the chain)
 
 permissions:
   contents: write
 
 jobs:
+  # The chain must never overlap with itself (shared QA accounts): if another QA run is already going, this push is skipped.
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      busy: ${{ steps.g.outputs.busy }}
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${{ github.repository }}/actions/runs?per_page=100&status=in_progress" --jq '[.workflow_runs[] | select(.name | startswith("QA ")) | select(.name != "QA year-end run") | select(.id != ${{ github.run_id }})] | length')
+          q=$(gh api "repos/${{ github.repository }}/actions/runs?per_page=100&status=queued" --jq '[.workflow_runs[] | select(.name | startswith("QA ")) | select(.id != ${{ github.run_id }})] | length')
+          echo "other QA runs: $n running, $q queued"
+          if [ "$n" != "0" ] || [ "$q" != "0" ]; then echo "busy=true" >> "$GITHUB_OUTPUT"; echo "Another QA run is in progress: skipping this one."; else echo "busy=false" >> "$GITHUB_OUTPUT"; fi
+
   run:
+    needs: guard
+    if: needs.guard.outputs.busy == 'false' || github.event_name != 'push'
     uses: ./.github/workflows/qa-category.yml
     with:
       tag: Functional

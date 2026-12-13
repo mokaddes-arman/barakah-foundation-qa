@@ -1,16 +1,20 @@
 name: QA write flows - admin-records
 
-# Admin records: beneficiaries, sponsorships, recipient organizations, RBAC writes. Expected run time ~15 min.
-# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
-# together with another QA workflow (shared QA accounts).
+# Chain position 16 of 21. Each group delivers its OWN artifacts per run; on a push to main the groups run one after another
+# (starts after "QA write flows - org-portal"; next: QA write flows - admin-config). Manual starts run this group alone.
+# If the artifact upload is blocked by the storage quota, the report goes to the git branch qa-report-parts instead.
 on:
-  workflow_dispatch:
+  workflow_run: # starts when the previous group of the chain has finished (any result), only for a chain started by a push
+    workflows: ['QA write flows - org-portal']
+    types: [completed]
+  workflow_dispatch: # manual start of this group alone (it does not start the rest of the chain)
 
 permissions:
   contents: write
 
 jobs:
   run:
+    if: github.event_name != 'workflow_run' || ((github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_run') && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion))
     uses: ./.github/workflows/qa-write-part.yml
     with:
       name: admin-records

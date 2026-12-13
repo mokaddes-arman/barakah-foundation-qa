@@ -1,16 +1,20 @@
 name: QA write flows - org-portal
 
-# Org portal writes (QA Org A, registration lifecycle). Expected run time ~25 min.
-# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
-# together with another QA workflow (shared QA accounts).
+# Chain position 15 of 21. Each group delivers its OWN artifacts per run; on a push to main the groups run one after another
+# (starts after "QA lockout and rate limits"; next: QA write flows - admin-records). Manual starts run this group alone.
+# If the artifact upload is blocked by the storage quota, the report goes to the git branch qa-report-parts instead.
 on:
-  workflow_dispatch:
+  workflow_run: # starts when the previous group of the chain has finished (any result), only for a chain started by a push
+    workflows: ['QA lockout and rate limits']
+    types: [completed]
+  workflow_dispatch: # manual start of this group alone (it does not start the rest of the chain)
 
 permissions:
   contents: write
 
 jobs:
   run:
+    if: github.event_name != 'workflow_run' || ((github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_run') && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion))
     uses: ./.github/workflows/qa-write-part.yml
     with:
       name: org-portal
