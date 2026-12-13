@@ -1,11 +1,14 @@
 name: QA write flows part (reusable)
 
-# One area of the record-creating flows (QA_ORG_WRITE=1, one worker, no retries). Called by the thin qa-write-<area>.yml workflows.
-# The area is a list of spec files that must stay together (e.g. admin-rbac-writes needs the records admin-records creates).
-# Manual only. If the artifact upload fails (quota), the report goes to the git branch qa-report-parts instead.
+# The record-creating flows of ONE portal (QA_ORG_WRITE=1, one worker, no retries). Called by qa-<portal>.yml.
+# `files` is the list of spec files that must stay together and in order (e.g. admin-rbac-writes needs the records admin-records creates).
+# Report = screenshots only. If the artifact upload fails (quota), the screenshots go to the git branch qa-report-parts instead.
 on:
   workflow_call:
     inputs:
+      portal:
+        type: string
+        required: true
       name:
         type: string
         required: true
@@ -29,6 +32,8 @@ jobs:
     env:
       CI: 'true'
       QA_ORG_WRITE: '1'
+      QA_PORTAL: ${{ inputs.portal }}
+      QA_SCREENSHOTS: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -58,19 +63,23 @@ jobs:
       - name: Run write flows (${{ inputs.name }})
         run: npx playwright test --project=org-write --workers=1 ${{ inputs.files }}
 
-      - name: Upload reports
+      - name: Collect screenshots only
+        if: always()
+        working-directory: .
+        run: |
+          mkdir -p automation/shots
+          find automation/reports -path '*/evidence/*' -name '*.png' -exec cp -n {} automation/shots/ \; 2>/dev/null || true
+          echo "$(ls automation/shots | wc -l) screenshots collected"
+
+      - name: Upload screenshots
         if: always()
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
         with:
-          name: qa-write-${{ inputs.name }}-reports-${{ github.run_number }}
-          path: |
-            automation/reports/
-            !automation/reports/**/artifacts/**
-            !automation/reports/**/playwright-html/**
-            !automation/reports/**/*.zip
-            !automation/reports/**/*.webm
+          name: qa-${{ inputs.portal }}-${{ inputs.name }}-screenshots-${{ github.run_number }}
+          path: automation/shots/
+          if-no-files-found: ignore
           retention-days: 7
 
       # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
@@ -81,7 +90,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN: ${{ github.run_number }}
-        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-write-${{ inputs.name }}-reports-${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/shots qa-${{ inputs.portal }}-${{ inputs.name }}-screenshots-${{ github.run_number }}
 
       - name: Remove .env and sessions
         if: always()

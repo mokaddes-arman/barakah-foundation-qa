@@ -1,0 +1,185 @@
+name: QA Base site (public website)
+
+# Worker 1 of 4. The four portal workflows (qa-base-site, qa-donor-portal, qa-admin-portal, qa-org-portal) start at the
+# same moment and run IN PARALLEL, one worker per portal, to finish the whole suite sooner. Inside this workflow the jobs run one after another
+# (they share the QA accounts): one job per test-case type, then this portal's record-creating flows, then its lockout checks last
+# (they lock QA accounts for ~15 min on purpose). A red job never stops the next one; a cancelled run does.
+# Every job delivers its OWN report: SCREENSHOTS ONLY (artifact qa-base-<type>-screenshots-N; if the storage quota blocks the upload the
+# screenshots go to the git branch qa-report-parts instead).
+# Manual start: pick one group in "group" to run only that job (default: all).
+on:
+  # ONE-OFF scheduled run (owner decision 2026-12-13): 14 Dec 2026 05:00 BST = Bangladesh Standard Time (UTC+6, NOT British Summer Time) = 13 Dec 2026 23:00 UTC.
+  # A cron cannot name a year, so this would fire again on 13 Dec 2027: comment it out after the run.
+  schedule:
+    - cron: '0 23 13 12 *'
+  # Every push to main starts all four portal workflows at once (not for docs/notes-only pushes). Re-enabled 2026-12-14 (owner request).
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      group:
+        description: 'Which group to run'
+        type: choice
+        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, write-email-contact, lockout]
+        default: all
+
+# Per portal, so the four portals never wait for each other. A new run waits for the running one of the SAME portal.
+concurrency:
+  group: qa-base-site
+  cancel-in-progress: false
+
+permissions:
+  contents: write # only to save screenshots to the qa-report-parts branch when the artifact quota blocks the upload
+
+jobs:
+  functional:
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Functional') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Functional
+    secrets: inherit
+
+  security:
+    needs: functional
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Security') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Security
+    secrets: inherit
+
+  integration:
+    needs: security
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Integration') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Integration
+    secrets: inherit
+
+  accessibility:
+    needs: integration
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Accessibility') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Accessibility
+    secrets: inherit
+
+  ui:
+    needs: accessibility
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'UI') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: UI
+    secrets: inherit
+
+  validation:
+    needs: ui
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Validation') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Validation
+    secrets: inherit
+
+  edge:
+    needs: validation
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Edge') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Edge
+    secrets: inherit
+
+  api:
+    needs: edge
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'API') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: API
+    secrets: inherit
+
+  responsive:
+    needs: api
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Responsive') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Responsive
+    secrets: inherit
+
+  negative:
+    needs: responsive
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Negative') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Negative
+    secrets: inherit
+
+  seo:
+    needs: negative
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'SEO') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: SEO
+    secrets: inherit
+
+  performance:
+    needs: seo
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Performance') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Performance
+    secrets: inherit
+
+  audit:
+    needs: performance
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Audit') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: base
+      projects: '--project=public --project=api'
+      tag: Audit
+    secrets: inherit
+
+  w-email-contact:
+    needs: audit
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-email-contact') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      portal: base
+      name: email-contact
+      files: 'weekly/email-flows weekly/contact weekly/chat weekly/load-smoke'
+      timeout: 60
+    secrets: inherit
+
+  lockout:
+    needs: w-email-contact
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'lockout') }}
+    uses: ./.github/workflows/qa-lockout.yml
+    with:
+      portal: base
+      grep: 'TC-BS-'
+    secrets: inherit

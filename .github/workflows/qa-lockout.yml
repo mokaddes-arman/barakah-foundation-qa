@@ -1,9 +1,18 @@
 name: QA lockout and rate limits
 
-# Lockout / rate-limit checks. They lock QA accounts on purpose (~15 min) and wait out the cool-downs. Reusable: called by qa-tests.yml.
-# If the artifact upload is blocked by the storage quota, the report goes to the git branch qa-report-parts instead.
+# Lockout / rate-limit checks of ONE portal (picked by test-case ID prefix). They lock QA accounts on purpose (~15 min) and wait out
+# the cool-downs. Reusable: called by qa-<portal>.yml. Report = screenshots only.
+# If the artifact upload is blocked by the storage quota, the screenshots go to the git branch qa-report-parts instead.
 on:
-  workflow_call: # called by qa-tests.yml
+  workflow_call:
+    inputs:
+      portal:
+        type: string
+        required: true
+      grep:
+        description: 'Regex of the test-case IDs of this portal, e.g. "TC-AP-01-"'
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -18,6 +27,8 @@ jobs:
     env:
       CI: 'true'
       QA_SECURITY: '1'
+      QA_PORTAL: ${{ inputs.portal }}
+      QA_SCREENSHOTS: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -45,21 +56,25 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run lockout and rate-limit checks
-        run: npx playwright test --project=security --workers=1
+        run: npx playwright test --project=security --workers=1 --grep "${{ inputs.grep }}" --pass-with-no-tests
 
-      - name: Upload reports
+      - name: Collect screenshots only
+        if: always()
+        working-directory: .
+        run: |
+          mkdir -p automation/shots
+          find automation/reports -path '*/evidence/*' -name '*.png' -exec cp -n {} automation/shots/ \; 2>/dev/null || true
+          echo "$(ls automation/shots | wc -l) screenshots collected"
+
+      - name: Upload screenshots
         if: always()
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
         with:
-          name: qa-lockout-reports-${{ github.run_number }}
-          path: |
-            automation/reports/
-            !automation/reports/**/artifacts/**
-            !automation/reports/**/playwright-html/**
-            !automation/reports/**/*.zip
-            !automation/reports/**/*.webm
+          name: qa-${{ inputs.portal }}-lockout-screenshots-${{ github.run_number }}
+          path: automation/shots/
+          if-no-files-found: ignore
           retention-days: 7
 
       # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
@@ -70,7 +85,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN: ${{ github.run_number }}
-        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-lockout-reports-${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/shots qa-${{ inputs.portal }}-lockout-screenshots-${{ github.run_number }}
 
       - name: Remove .env and sessions
         if: always()

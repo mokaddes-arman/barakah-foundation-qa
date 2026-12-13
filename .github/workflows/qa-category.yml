@@ -1,12 +1,19 @@
 name: QA category (reusable)
 
-# Runs the read-only automated tests of ONE type tag (e.g. @Functional) and uploads that category's own small report.
-# Called by the thin qa-cat-<tag>.yml workflows. Every test carries exactly one type tag, so the categories together cover the
-# whole read-only suite once. The lockout checks (qa-lockout.yml) and the write flows (qa-write-<area>.yml) are separate. Called by qa-tests.yml (one job per type).
-# If the artifact upload fails (quota), the report is saved to the git branch qa-report-parts instead.
+# Runs the read-only automated tests of ONE type tag (e.g. @Functional) for ONE portal and uploads that job's report: SCREENSHOTS ONLY
+# (a screenshot at the end of every test, named <TC id>-<id>-<passed|failed|...>.png). Called by qa-<portal>.yml (one job per type).
+# Every test carries exactly one type tag, so the types together cover the portal's read-only suite once.
+# If the artifact upload fails (quota), the screenshots are saved to the git branch qa-report-parts instead.
 on:
   workflow_call:
     inputs:
+      portal:
+        type: string
+        required: true
+      projects:
+        description: 'Playwright projects of this portal, e.g. "--project=donor --project=donor-portal"'
+        type: string
+        required: true
       tag:
         type: string
         required: true
@@ -23,6 +30,8 @@ jobs:
         working-directory: automation
     env:
       CI: 'true'
+      QA_PORTAL: ${{ inputs.portal }}
+      QA_SCREENSHOTS: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +63,7 @@ jobs:
 
       - name: Run suite
         id: tests
-        run: npx playwright test --grep "@${{ inputs.tag }}\b"
+        run: npx playwright test ${{ inputs.projects }} --grep "@${{ inputs.tag }}\b" --pass-with-no-tests
 
       - name: Job summary
         if: always()
@@ -65,27 +74,31 @@ jobs:
             const { runId } = JSON.parse(fs.readFileSync(p, "utf8"));
             const d = JSON.parse(fs.readFileSync(`reports/${runId}/results.json`, "utf8"));
             const t = d.totals;
-            const lines = [`## QA ${{ inputs.tag }} (${runId})`, "",
+            const lines = [`## QA ${{ inputs.portal }} / ${{ inputs.tag }} (${runId})`, "",
               `| Tests | Passed | Failed | Flaky | Skipped | Pass rate | Bugs |`, `|---|---|---|---|---|---|---|`,
               `| ${t.total} | ${t.passed} | ${t.failed} | ${t.flaky} | ${t.skipped + t.notRun} | ${t.passRate}% | ${d.bugs.length} |`, ""];
             for (const b of d.bugs) lines.push(`- **${b.bugId}** (${b.severity}, ${b.classification}): ${b.title.replace(/\|/g, "/")}`);
-            lines.push("", "Download the **qa-${{ inputs.tag }}-reports-N** artifact for dashboard.html, test-report.xlsx and bug-report.html.");
+            lines.push("", "Download the **qa-${{ inputs.portal }}-${{ inputs.tag }}-screenshots-N** artifact (screenshots only).");
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
           '
 
-      - name: Upload reports
+      - name: Collect screenshots only
+        if: always()
+        working-directory: .
+        run: |
+          mkdir -p automation/shots
+          find automation/reports -path '*/evidence/*' -name '*.png' -exec cp -n {} automation/shots/ \; 2>/dev/null || true
+          echo "$(ls automation/shots | wc -l) screenshots collected"
+
+      - name: Upload screenshots
         if: always()
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
         with:
-          name: qa-${{ inputs.tag }}-reports-${{ github.run_number }}
-          path: |
-            automation/reports/
-            !automation/reports/**/artifacts/**
-            !automation/reports/**/playwright-html/**
-            !automation/reports/**/*.zip
-            !automation/reports/**/*.webm
+          name: qa-${{ inputs.portal }}-${{ inputs.tag }}-screenshots-${{ github.run_number }}
+          path: automation/shots/
+          if-no-files-found: ignore
           retention-days: 7
 
       # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
@@ -96,7 +109,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN: ${{ github.run_number }}
-        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-${{ inputs.tag }}-reports-${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/shots qa-${{ inputs.portal }}-${{ inputs.tag }}-screenshots-${{ github.run_number }}
 
       - name: Remove .env and sessions
         if: always()

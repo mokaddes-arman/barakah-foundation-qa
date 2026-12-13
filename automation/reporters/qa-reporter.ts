@@ -82,6 +82,12 @@ export default class QaReporter implements Reporter {
         }
         const tr = failed.attachments.find(a => a.name === 'trace' && a.path);
         trace = rel(tr?.path);
+      } else if (process.env.QA_SCREENSHOTS === '1' && last) {
+        // Screenshot-only reports (CI portal workflows): keep the end-of-test screenshot of passed / flaky / skipped tests too.
+        const shot = last.attachments.find(a => a.name === 'screenshot' && a.path);
+        if (shot?.path && fs.existsSync(shot.path)) {
+          fs.copyFileSync(shot.path, path.join(this.runDir, 'evidence', `${tcId || 'test'}-${test.id.slice(0, 6)}-${status.toLowerCase()}.png`));
+        }
       }
       const skipNote = test.annotations.find(a => a.type === 'skip' || a.type === 'fixme')?.description;
       for (const id of covers) if (!coveredBy.has(id) || status === 'Failed') coveredBy.set(id, status);

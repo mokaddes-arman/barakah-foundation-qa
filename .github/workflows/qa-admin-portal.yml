@@ -1,44 +1,46 @@
-name: QA tests
+name: QA Admin portal
 
-# ONE workflow, one job per test-case type, each job delivers its OWN report (artifact qa-<type>-reports-N; if the storage quota blocks
-# the upload the report goes to the git branch qa-report-parts instead). Starts on every push to main (not for docs/notes-only pushes)
-# and manually. The jobs run one after another (they share the QA accounts); a red job never stops the next one, a cancelled run does.
-#   1-13  read-only tests by type tag: Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit
-#   14    lockout / rate-limit checks (lock QA accounts for ~15 min on purpose)
-#   15-21 record-creating flows in 7 areas (create labelled QA records; one worker each)
-# Manual start: pick one group in "group" to run only that job (default: all). Expect 6-8 hours for all.
-# A push while a run is going waits for it (one waiting run is kept, the newest); it does not overlap.
+# Worker 3 of 4. The four portal workflows (qa-base-site, qa-donor-portal, qa-admin-portal, qa-org-portal) start at the
+# same moment and run IN PARALLEL, one worker per portal, to finish the whole suite sooner. Inside this workflow the jobs run one after another
+# (they share the QA accounts): one job per test-case type, then this portal's record-creating flows, then its lockout checks last
+# (they lock QA accounts for ~15 min on purpose). A red job never stops the next one; a cancelled run does.
+# Every job delivers its OWN report: SCREENSHOTS ONLY (artifact qa-admin-<type>-screenshots-N; if the storage quota blocks the upload the
+# screenshots go to the git branch qa-report-parts instead).
+# Manual start: pick one group in "group" to run only that job (default: all).
 on:
   # ONE-OFF scheduled run (owner decision 2026-12-13): 14 Dec 2026 05:00 BST = Bangladesh Standard Time (UTC+6, NOT British Summer Time) = 13 Dec 2026 23:00 UTC.
   # A cron cannot name a year, so this would fire again on 13 Dec 2027: comment it out after the run.
   schedule:
     - cron: '0 23 13 12 *'
-  # PAUSED 2026-12-13 (owner: artifact uploads failed, run postponed): uncomment to run on every push to main again.
-  # push:
-  #   branches: [main]
-  #   paths-ignore:
-  #     - '**.md'
-  #     - 'docs/**'
+  # Every push to main starts all four portal workflows at once (not for docs/notes-only pushes). Re-enabled 2026-12-14 (owner request).
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       group:
         description: 'Which group to run'
         type: choice
-        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, lockout, write-org-portal, write-admin-records, write-admin-config, write-donor-signup, write-donor-payments, write-email-contact, write-org-lifecycle]
+        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, write-admin-records, write-admin-config, lockout]
         default: all
 
+# Per portal, so the four portals never wait for each other. A new run waits for the running one of the SAME portal.
 concurrency:
-  group: qa-tests
+  group: qa-admin-portal
   cancel-in-progress: false
 
 permissions:
-  contents: write # only to save a report to the qa-report-parts branch when the artifact quota blocks the upload
+  contents: write # only to save screenshots to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
   functional:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Functional') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Functional
     secrets: inherit
 
@@ -47,6 +49,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Security') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Security
     secrets: inherit
 
@@ -55,6 +59,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Integration') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Integration
     secrets: inherit
 
@@ -63,6 +69,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Accessibility') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Accessibility
     secrets: inherit
 
@@ -71,6 +79,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'UI') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: UI
     secrets: inherit
 
@@ -79,6 +89,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Validation') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Validation
     secrets: inherit
 
@@ -87,6 +99,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Edge') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Edge
     secrets: inherit
 
@@ -95,6 +109,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'API') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: API
     secrets: inherit
 
@@ -103,6 +119,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Responsive') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Responsive
     secrets: inherit
 
@@ -111,6 +129,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Negative') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Negative
     secrets: inherit
 
@@ -119,6 +139,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'SEO') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: SEO
     secrets: inherit
 
@@ -127,6 +149,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Performance') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Performance
     secrets: inherit
 
@@ -135,30 +159,17 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Audit') }}
     uses: ./.github/workflows/qa-category.yml
     with:
+      portal: admin
+      projects: '--project=admin'
       tag: Audit
     secrets: inherit
 
-  lockout:
-    needs: audit
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'lockout') }}
-    uses: ./.github/workflows/qa-lockout.yml
-    secrets: inherit
-
-  w-org-portal:
-    needs: lockout
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-org-portal') }}
-    uses: ./.github/workflows/qa-write-part.yml
-    with:
-      name: org-portal
-      files: 'org-write/'
-      timeout: 60
-    secrets: inherit
-
   w-admin-records:
-    needs: w-org-portal
+    needs: audit
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-admin-records') }}
     uses: ./.github/workflows/qa-write-part.yml
     with:
+      portal: admin
       name: admin-records
       files: 'weekly/admin-records weekly/admin-rbac-writes'
       timeout: 60
@@ -169,47 +180,17 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-admin-config') }}
     uses: ./.github/workflows/qa-write-part.yml
     with:
+      portal: admin
       name: admin-config
       files: 'weekly/admin-custom-code weekly/admin-mfa weekly/admin-sessions weekly/admin-settings weekly/admin-site-content weekly/admin-users'
       timeout: 60
     secrets: inherit
 
-  w-donor-signup:
+  lockout:
     needs: w-admin-config
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-donor-signup') }}
-    uses: ./.github/workflows/qa-write-part.yml
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'lockout') }}
+    uses: ./.github/workflows/qa-lockout.yml
     with:
-      name: donor-signup
-      files: 'weekly/donor-signup weekly/rate-probes'
-      timeout: 90
-    secrets: inherit
-
-  w-donor-payments:
-    needs: w-donor-signup
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-donor-payments') }}
-    uses: ./.github/workflows/qa-write-part.yml
-    with:
-      name: donor-payments
-      files: 'weekly/donor-payments weekly/donor-writes weekly/donor-sessions weekly/donate-checkout weekly/payments weekly/stripe-sandbox'
-      timeout: 90
-    secrets: inherit
-
-  w-email-contact:
-    needs: w-donor-payments
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-email-contact') }}
-    uses: ./.github/workflows/qa-write-part.yml
-    with:
-      name: email-contact
-      files: 'weekly/email-flows weekly/contact weekly/chat weekly/load-smoke'
-      timeout: 60
-    secrets: inherit
-
-  w-org-lifecycle:
-    needs: w-email-contact
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-org-lifecycle') }}
-    uses: ./.github/workflows/qa-write-part.yml
-    with:
-      name: org-lifecycle
-      files: 'weekly/submission-lifecycle weekly/distributions weekly/sponsor-updates weekly/org-edge-flows'
-      timeout: 60
+      portal: admin
+      grep: 'TC-AP-01-'
     secrets: inherit

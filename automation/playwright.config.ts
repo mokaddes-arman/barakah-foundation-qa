@@ -34,7 +34,8 @@ export default defineConfig({
   use: {
     baseURL: env.BASE_URL,
     trace: 'retain-on-failure',
-    screenshot: 'only-on-failure',
+    // QA_SCREENSHOTS=1 (the CI portal workflows): a screenshot at the end of EVERY test; the reports are screenshots only.
+    screenshot: process.env.QA_SCREENSHOTS === '1' ? 'on' : 'only-on-failure',
     video: 'off',
     actionTimeout: 15_000,
     navigationTimeout: 30_000,

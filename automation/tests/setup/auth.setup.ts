@@ -18,21 +18,41 @@ setup('authenticate admin (Super Admin, read-only use)', async ({ page }) => {
   await page.context().storageState({ path: ADMIN_STATE });
 });
 
+/**
+ * The four portal workflows run side by side (QA_PORTAL=base|donor|admin|org in CI). The org lockout check locks ORG_EMAIL for
+ * ~15 min on purpose, so in the OTHER portals' workflows an org sign-in failure must not block their tests: save an empty
+ * state and let only the specs that need that session skip. In the org workflow (or locally) a failure still fails the setup.
+ */
+const orgSessionOptional = !!process.env.QA_PORTAL && process.env.QA_PORTAL !== 'org';
+async function saveOptional(statePath: string, label: string, signIn: () => Promise<void>, page: import('@playwright/test').Page) {
+  try {
+    await signIn();
+    await page.context().storageState({ path: statePath });
+  } catch (e) {
+    if (!orgSessionOptional) throw e;
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    fs.writeFileSync(statePath, JSON.stringify({ cookies: [], origins: [] }));
+    setup.info().annotations.push({ type: 'evidence', description: `${label} sign-in failed in a non-org workflow (maybe locked by the lockout job); specs that need it will skip` });
+  }
+}
+
 setup('authenticate QA organization', async ({ page }) => {
-  const login = new OrgLoginPage(page);
-  await login.open();
-  await login.signIn(env.ORG_EMAIL, env.ORG_PASSWORD);
-  await expect(page).toHaveURL(/\/organization\/?$/, { timeout: 30_000 });
-  await page.context().storageState({ path: ORG_STATE });
+  await saveOptional(ORG_STATE, 'QA org', async () => {
+    const login = new OrgLoginPage(page);
+    await login.open();
+    await login.signIn(env.ORG_EMAIL, env.ORG_PASSWORD);
+    await expect(page).toHaveURL(/\/organization\/?$/, { timeout: 30_000 });
+  }, page);
 });
 
 setup('authenticate QA organization B (isolation tests)', async ({ page }) => {
-  const login = new OrgLoginPage(page);
-  await login.open();
-  await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
-  await login.signIn(env.get('ORG_B_EMAIL'), env.get('ORG_B_PASSWORD'));
-  await expect(page).toHaveURL(/\/organization\/?$/, { timeout: 30_000 });
-  await page.context().storageState({ path: ORG_B_STATE });
+  await saveOptional(ORG_B_STATE, 'QA org B', async () => {
+    const login = new OrgLoginPage(page);
+    await login.open();
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    await login.signIn(env.get('ORG_B_EMAIL'), env.get('ORG_B_PASSWORD'));
+    await expect(page).toHaveURL(/\/organization\/?$/, { timeout: 30_000 });
+  }, page);
 });
 
 /**
