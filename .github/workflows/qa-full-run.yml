@@ -1,0 +1,154 @@
+name: QA full run
+
+# THE full run: one workflow, one report. Runs every automated test one group after another (never in parallel, the QA accounts are
+# shared), then merges everything into ONE dashboard.html / test-report.xlsx / bug-report.html (artifact qa-full-report-N).
+#   1. read-only tests, one job per test-case type (tag): Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit
+#   2. lockout / rate-limit checks (locks QA accounts for ~15 min on purpose)
+#   3. record-creating flows, in 7 areas (they create labelled QA records; one worker each)
+#   4. combined report
+# Starts on every push to main that changes more than docs/notes, and manually. Expect ~6-8 hours. A red group never stops the next one.
+# If an artifact upload is blocked by the storage quota, the part is saved to the git branch qa-report-parts (see
+# automation/scripts/ci-report-branch.sh) and the combined report reads it from there.
+# The same pieces can be run alone from the Actions tab: qa-cat-<type>.yml, qa-lockout.yml, qa-write-<area>.yml.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: qa-full-run
+  cancel-in-progress: false # never cut a run short; a newer push waits (only the latest waiting one is kept)
+
+permissions:
+  contents: write # only to save report parts to the qa-report-parts branch when the artifact quota blocks the upload
+
+jobs:
+  by-type:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        tag: [Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit]
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: ${{ matrix.tag }}
+    secrets: inherit
+
+  lockout:
+    needs: by-type
+    if: always()
+    uses: ./.github/workflows/qa-lockout.yml
+    secrets: inherit
+
+  write-flows:
+    needs: lockout
+    if: always()
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - name: org-portal
+            files: 'org-write/'
+            timeout: 60
+          - name: admin-records
+            files: 'weekly/admin-records weekly/admin-rbac-writes'
+            timeout: 60
+          - name: admin-config
+            files: 'weekly/admin-custom-code weekly/admin-mfa weekly/admin-sessions weekly/admin-settings weekly/admin-site-content weekly/admin-users'
+            timeout: 60
+          - name: donor-signup
+            files: 'weekly/donor-signup weekly/rate-probes'
+            timeout: 90
+          - name: donor-payments
+            files: 'weekly/donor-payments weekly/donor-writes weekly/donor-sessions weekly/donate-checkout weekly/payments weekly/stripe-sandbox'
+            timeout: 90
+          - name: email-contact
+            files: 'weekly/email-flows weekly/contact weekly/chat weekly/load-smoke'
+            timeout: 60
+          - name: org-lifecycle
+            files: 'weekly/submission-lifecycle weekly/distributions weekly/sponsor-updates weekly/org-edge-flows'
+            timeout: 60
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: ${{ matrix.name }}
+      files: ${{ matrix.files }}
+      timeout: ${{ matrix.timeout }}
+    secrets: inherit
+
+  combined-report:
+    needs: [by-type, lockout, write-flows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: automation
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download every part
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: qa-*reports-${{ github.run_number }}
+          path: automation/parts
+
+      - name: Restore parts whose artifact upload failed (from branch qa-report-parts)
+        if: always()
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: |
+          mkdir -p automation/parts
+          for n in qa-Functional-reports qa-Security-reports qa-Integration-reports qa-Accessibility-reports qa-UI-reports qa-Validation-reports qa-Edge-reports qa-API-reports qa-Responsive-reports qa-Negative-reports qa-SEO-reports qa-Performance-reports qa-Audit-reports qa-lockout-reports qa-write-org-portal-reports qa-write-admin-records-reports qa-write-admin-config-reports qa-write-donor-signup-reports qa-write-donor-payments-reports qa-write-email-contact-reports qa-write-org-lifecycle-reports; do
+            [ -d "automation/parts/$n-$RUN" ] || bash automation/scripts/ci-report-branch.sh pull "$n-$RUN" automation/parts || true
+          done
+
+      - name: Merge into one report
+        run: mkdir -p merged && npm run -s report:merge -- parts merged/run-full-${{ github.run_number }} "qa-Functional-reports,qa-Security-reports,qa-Integration-reports,qa-Accessibility-reports,qa-UI-reports,qa-Validation-reports,qa-Edge-reports,qa-API-reports,qa-Responsive-reports,qa-Negative-reports,qa-SEO-reports,qa-Performance-reports,qa-Audit-reports,qa-lockout-reports,qa-write-org-portal-reports,qa-write-admin-records-reports,qa-write-admin-config-reports,qa-write-donor-signup-reports,qa-write-donor-payments-reports,qa-write-email-contact-reports,qa-write-org-lifecycle-reports"
+
+      - name: Job summary
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs"); const d = JSON.parse(fs.readFileSync("merged/run-full-${{ github.run_number }}/results.json", "utf8"));
+            const t = d.totals;
+            const lines = ["## QA full report (all groups merged)", "",
+              "| Tests | Passed | Failed | Flaky | Skipped | Pass rate | Bugs |", "|---|---|---|---|---|---|---|",
+              `| ${t.total} | ${t.passed} | ${t.failed} | ${t.flaky} | ${t.skipped + t.notRun} | ${t.passRate}% | ${d.bugs.length} |`, ""];
+            for (const n of d.run.setupErrors) lines.push("- " + n);
+            lines.push("", "Download **qa-full-report-${{ github.run_number }}** for dashboard.html, test-report.xlsx and bug-report.html.");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload the combined report
+        id: final
+        if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true # the fallback step below keeps the report on a branch
+        with:
+          name: qa-full-report-${{ github.run_number }}
+          path: automation/merged/
+          retention-days: 30
+
+      - name: Fallback - save the combined report to branch qa-report-parts
+        if: always() && steps.final.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/merged qa-full-report-${{ github.run_number }}
