@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write # only to save report parts to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
   # Lets the one-off cron run on 13 Dec 2026 only (a cron cannot name a year). Manual starts always pass.
@@ -99,6 +99,7 @@ jobs:
           '
 
       - name: Upload reports
+        id: upload
         if: always()
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
@@ -111,6 +112,16 @@ jobs:
             !automation/reports/**/*.zip
             !automation/reports/**/*.webm
           retention-days: 7
+
+      # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
+      # so the combined report still has it.
+      - name: Fallback - save the report to branch qa-report-parts
+        if: always() && steps.upload.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-reports-${{ github.run_number }}
 
       - name: Remove .env and sessions
         if: always()
@@ -162,6 +173,7 @@ jobs:
         run: npx playwright test --project=security --workers=1
 
       - name: Upload reports
+        id: upload
         if: always()
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
@@ -174,6 +186,16 @@ jobs:
             !automation/reports/**/*.zip
             !automation/reports/**/*.webm
           retention-days: 7
+
+      # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
+      # so the combined report still has it.
+      - name: Fallback - save the report to branch qa-report-parts
+        if: always() && steps.upload.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-security-reports-${{ github.run_number }}
 
       - name: Remove .env and sessions
         if: always()
@@ -223,6 +245,7 @@ jobs:
         run: npx playwright test --project=org-write --workers=1
 
       - name: Upload reports
+        id: upload
         if: always()
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
@@ -235,6 +258,16 @@ jobs:
             !automation/reports/**/*.zip
             !automation/reports/**/*.webm
           retention-days: 7
+
+      # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
+      # so the combined report still has it.
+      - name: Fallback - save the report to branch qa-report-parts
+        if: always() && steps.upload.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-weekly-reports-${{ github.run_number }}
 
       - name: Remove .env and sessions
         if: always()
@@ -270,6 +303,18 @@ jobs:
           pattern: qa-*reports-${{ github.run_number }}
           path: automation/parts
 
+      - name: Restore parts whose artifact upload failed (from branch qa-report-parts)
+        if: always()
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: |
+          mkdir -p automation/parts
+          for n in qa-reports qa-security-reports qa-weekly-reports; do
+            [ -d "automation/parts/$n-$RUN" ] || bash automation/scripts/ci-report-branch.sh pull "$n-$RUN" automation/parts || true
+          done
+
       - name: Merge into one report
         run: mkdir -p merged && npm run -s report:merge -- parts merged/run-full-${{ github.run_number }}
 
@@ -288,9 +333,19 @@ jobs:
           '
 
       - name: Upload the combined report
+        id: final
         if: always()
+        continue-on-error: true # the fallback step below keeps the report on a branch
         uses: actions/upload-artifact@v4
         with:
           name: qa-full-report-${{ github.run_number }}
           path: automation/merged/
           retention-days: 30
+
+      - name: Fallback - save the combined report to branch qa-report-parts
+        if: always() && steps.final.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/merged qa-full-report-${{ github.run_number }}
