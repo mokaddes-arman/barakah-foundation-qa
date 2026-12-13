@@ -24,7 +24,7 @@ on:
         default: ''
 
 concurrency:
-  group: qa-flaky-check
+  group: qa-tests # shares the QA accounts: waits for a running QA run
   cancel-in-progress: false
 
 permissions:

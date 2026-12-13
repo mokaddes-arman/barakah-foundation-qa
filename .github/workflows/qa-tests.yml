@@ -1,0 +1,210 @@
+name: QA tests
+
+# ONE workflow, one job per test-case type, each job delivers its OWN report (artifact qa-<type>-reports-N; if the storage quota blocks
+# the upload the report goes to the git branch qa-report-parts instead). Starts on every push to main (not for docs/notes-only pushes)
+# and manually. The jobs run one after another (they share the QA accounts); a red job never stops the next one, a cancelled run does.
+#   1-13  read-only tests by type tag: Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit
+#   14    lockout / rate-limit checks (lock QA accounts for ~15 min on purpose)
+#   15-21 record-creating flows in 7 areas (create labelled QA records; one worker each)
+# Manual start: pick one group in "group" to run only that job (default: all). Expect 6-8 hours for all.
+# A push while a run is going waits for it (one waiting run is kept, the newest); it does not overlap.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      group:
+        description: 'Which group to run'
+        type: choice
+        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, lockout, write-org-portal, write-admin-records, write-admin-config, write-donor-signup, write-donor-payments, write-email-contact, write-org-lifecycle]
+        default: all
+
+concurrency:
+  group: qa-tests
+  cancel-in-progress: false
+
+permissions:
+  contents: write # only to save a report to the qa-report-parts branch when the artifact quota blocks the upload
+
+jobs:
+  functional:
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Functional') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Functional
+    secrets: inherit
+
+  security:
+    needs: functional
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Security') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Security
+    secrets: inherit
+
+  integration:
+    needs: security
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Integration') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Integration
+    secrets: inherit
+
+  accessibility:
+    needs: integration
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Accessibility') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Accessibility
+    secrets: inherit
+
+  ui:
+    needs: accessibility
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'UI') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: UI
+    secrets: inherit
+
+  validation:
+    needs: ui
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Validation') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Validation
+    secrets: inherit
+
+  edge:
+    needs: validation
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Edge') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Edge
+    secrets: inherit
+
+  api:
+    needs: edge
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'API') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: API
+    secrets: inherit
+
+  responsive:
+    needs: api
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Responsive') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Responsive
+    secrets: inherit
+
+  negative:
+    needs: responsive
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Negative') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Negative
+    secrets: inherit
+
+  seo:
+    needs: negative
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'SEO') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: SEO
+    secrets: inherit
+
+  performance:
+    needs: seo
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Performance') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Performance
+    secrets: inherit
+
+  audit:
+    needs: performance
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Audit') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Audit
+    secrets: inherit
+
+  lockout:
+    needs: audit
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'lockout') }}
+    uses: ./.github/workflows/qa-lockout.yml
+    secrets: inherit
+
+  w-org-portal:
+    needs: lockout
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-org-portal') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: org-portal
+      files: 'org-write/'
+      timeout: 60
+    secrets: inherit
+
+  w-admin-records:
+    needs: w-org-portal
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-admin-records') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: admin-records
+      files: 'weekly/admin-records weekly/admin-rbac-writes'
+      timeout: 60
+    secrets: inherit
+
+  w-admin-config:
+    needs: w-admin-records
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-admin-config') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: admin-config
+      files: 'weekly/admin-custom-code weekly/admin-mfa weekly/admin-sessions weekly/admin-settings weekly/admin-site-content weekly/admin-users'
+      timeout: 60
+    secrets: inherit
+
+  w-donor-signup:
+    needs: w-admin-config
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-donor-signup') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: donor-signup
+      files: 'weekly/donor-signup weekly/rate-probes'
+      timeout: 90
+    secrets: inherit
+
+  w-donor-payments:
+    needs: w-donor-signup
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-donor-payments') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: donor-payments
+      files: 'weekly/donor-payments weekly/donor-writes weekly/donor-sessions weekly/donate-checkout weekly/payments weekly/stripe-sandbox'
+      timeout: 90
+    secrets: inherit
+
+  w-email-contact:
+    needs: w-donor-payments
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-email-contact') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: email-contact
+      files: 'weekly/email-flows weekly/contact weekly/chat weekly/load-smoke'
+      timeout: 60
+    secrets: inherit
+
+  w-org-lifecycle:
+    needs: w-email-contact
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-org-lifecycle') }}
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: org-lifecycle
+      files: 'weekly/submission-lifecycle weekly/distributions weekly/sponsor-updates weekly/org-edge-flows'
+      timeout: 60
+    secrets: inherit
