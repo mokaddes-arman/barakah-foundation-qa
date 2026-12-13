@@ -2,7 +2,7 @@ name: QA category (reusable)
 
 # Runs the read-only automated tests of ONE type tag (e.g. @Functional) and uploads that category's own small report.
 # Called by the thin qa-cat-<tag>.yml workflows. Every test carries exactly one type tag, so the categories together cover the
-# whole read-only suite once. The lockout checks (qa-lockout.yml) and the write flows (qa-org-write.yml) are separate.
+# whole read-only suite once. The lockout checks (qa-lockout.yml) and the write flows (qa-write-<area>.yml) are separate. Runs inside the push chain that starts with qa-cat-functional.yml.
 # If the artifact upload fails (quota), the report is saved to the git branch qa-report-parts instead.
 on:
   workflow_call:
