@@ -2,7 +2,7 @@ name: QA write flows part (reusable)
 
 # The record-creating flows of ONE portal (QA_ORG_WRITE=1, one worker, no retries). Called by qa-<portal>.yml.
 # `files` is the list of spec files that must stay together and in order (e.g. admin-rbac-writes needs the records admin-records creates).
-# Report = screenshots only. If the artifact upload fails (quota), the screenshots go to the git branch qa-report-parts instead.
+# Report = screenshots of failed cases only. If the artifact upload fails (quota), the screenshots go to the git branch qa-report-parts instead.
 on:
   workflow_call:
     inputs:
@@ -33,7 +33,6 @@ jobs:
       CI: 'true'
       QA_ORG_WRITE: '1'
       QA_PORTAL: ${{ inputs.portal }}
-      QA_SCREENSHOTS: '1'
     steps:
       - uses: actions/checkout@v4
 

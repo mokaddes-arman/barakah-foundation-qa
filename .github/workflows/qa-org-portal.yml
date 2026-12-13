@@ -4,14 +4,10 @@ name: QA Organization portal
 # same moment and run IN PARALLEL, one worker per portal, to finish the whole suite sooner. Inside this workflow the jobs run one after another
 # (they share the QA accounts): one job per test-case type, then this portal's record-creating flows, then its lockout checks last
 # (they lock QA accounts for ~15 min on purpose). A red job never stops the next one; a cancelled run does.
-# Every job delivers its OWN report: SCREENSHOTS ONLY (artifact qa-org-<type>-screenshots-N; if the storage quota blocks the upload the
+# Every job delivers its OWN report: SCREENSHOTS OF FAILED CASES ONLY (artifact qa-org-<type>-screenshots-N; if the storage quota blocks the upload the
 # screenshots go to the git branch qa-report-parts instead).
 # Manual start: pick one group in "group" to run only that job (default: all).
 on:
-  # ONE-OFF scheduled run (owner decision 2026-12-13): 14 Dec 2026 05:00 BST = Bangladesh Standard Time (UTC+6, NOT British Summer Time) = 13 Dec 2026 23:00 UTC.
-  # A cron cannot name a year, so this would fire again on 13 Dec 2027: comment it out after the run.
-  schedule:
-    - cron: '0 23 13 12 *'
   # Every push to main starts all four portal workflows at once (not for docs/notes-only pushes). Re-enabled 2026-12-14 (owner request).
   push:
     branches: [main]

@@ -1,7 +1,7 @@
 name: QA category (reusable)
 
 # Runs the read-only automated tests of ONE type tag (e.g. @Functional) for ONE portal and uploads that job's report: SCREENSHOTS ONLY
-# (a screenshot at the end of every test, named <TC id>-<id>-<passed|failed|...>.png). Called by qa-<portal>.yml (one job per type).
+# (a screenshot of every FAILED test, named <TC id>-<id>.png). Called by qa-<portal>.yml (one job per type).
 # Every test carries exactly one type tag, so the types together cover the portal's read-only suite once.
 # If the artifact upload fails (quota), the screenshots are saved to the git branch qa-report-parts instead.
 on:
@@ -31,7 +31,6 @@ jobs:
     env:
       CI: 'true'
       QA_PORTAL: ${{ inputs.portal }}
-      QA_SCREENSHOTS: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -78,7 +77,7 @@ jobs:
               `| Tests | Passed | Failed | Flaky | Skipped | Pass rate | Bugs |`, `|---|---|---|---|---|---|---|`,
               `| ${t.total} | ${t.passed} | ${t.failed} | ${t.flaky} | ${t.skipped + t.notRun} | ${t.passRate}% | ${d.bugs.length} |`, ""];
             for (const b of d.bugs) lines.push(`- **${b.bugId}** (${b.severity}, ${b.classification}): ${b.title.replace(/\|/g, "/")}`);
-            lines.push("", "Download the **qa-${{ inputs.portal }}-${{ inputs.tag }}-screenshots-N** artifact (screenshots only).");
+            lines.push("", "Download the **qa-${{ inputs.portal }}-${{ inputs.tag }}-screenshots-N** artifact (screenshots of failed cases only).");
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
           '
 

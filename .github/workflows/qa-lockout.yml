@@ -1,7 +1,7 @@
 name: QA lockout and rate limits
 
 # Lockout / rate-limit checks of ONE portal (picked by test-case ID prefix). They lock QA accounts on purpose (~15 min) and wait out
-# the cool-downs. Reusable: called by qa-<portal>.yml. Report = screenshots only.
+# the cool-downs. Reusable: called by qa-<portal>.yml. Report = screenshots of failed cases only.
 # If the artifact upload is blocked by the storage quota, the screenshots go to the git branch qa-report-parts instead.
 on:
   workflow_call:
@@ -28,7 +28,6 @@ jobs:
       CI: 'true'
       QA_SECURITY: '1'
       QA_PORTAL: ${{ inputs.portal }}
-      QA_SCREENSHOTS: '1'
     steps:
       - uses: actions/checkout@v4
 
