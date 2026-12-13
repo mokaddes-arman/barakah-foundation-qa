@@ -173,13 +173,15 @@ test.describe('Donor accessibility & responsive', () => {
 test.describe('DP-02 / DP-04 verification and reset states (logged out)', () => {
   const unknown = 'qa-validation@example.com';
 
-  test(...tc('TC-DP-02-001', 'QA donor (unverified) with the correct password; skips once the donor is verified'), async ({ donorLogin: l, page }) => {
-    const password = env.opt('DONOR_PASSWORD');
-    test.skip(!password, 'DONOR_PASSWORD not configured');
+  // Needs an account that is registered but NEVER verified. The QA donor is verified, so a dedicated +alias donor is used
+  // (secrets DONOR_UNVERIFIED_EMAIL / DONOR_UNVERIFIED_PASSWORD, created 2026-12-13; its mailbox link must never be clicked).
+  test(...tc('TC-DP-02-001', 'unverified QA donor with the correct password; skips once that donor is verified'), async ({ donorLogin: l, page }) => {
+    const email = env.opt('DONOR_UNVERIFIED_EMAIL'), password = env.opt('DONOR_UNVERIFIED_PASSWORD');
+    test.skip(!email || !password, 'DONOR_UNVERIFIED_EMAIL / DONOR_UNVERIFIED_PASSWORD not configured');
     await l.open();
-    await l.signIn(env.DONOR_EMAIL, password!);
+    await l.signIn(email!, password!);
     const left = await page.waitForURL(u => !u.pathname.startsWith('/portal/login'), { timeout: 10_000 }).then(() => true, () => false);
-    test.skip(left, 'The QA donor is verified now: this case needs an unverified account (register a fresh +alias donor)');
+    test.skip(left, 'The unverified QA donor was verified: register a fresh +alias donor and update the secrets');
     await expect(page.getByText('Please verify your email before signing in.')).toBeVisible();
     await expect(page.getByRole('button', { name: /Resend verification email/i })).toBeVisible();
     const session = await page.request.get('/api/auth/get-session');

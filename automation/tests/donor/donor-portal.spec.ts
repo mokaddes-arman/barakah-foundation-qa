@@ -430,12 +430,17 @@ async function paidReceiptHref(page: Page): Promise<string | null> {
 test.describe('DP-03 / DP-05 shell and session (signed in)', () => {
   test(...tc('TC-DP-05-002', 'aria-current="page" marks the active nav item; a ?ticket sub-route keeps SUPPORT active'), async ({ page }) => {
     // aria-current is set by the client-side nav after hydration: poll (CI read it too early on 2026-12-10).
-    for (const [label, path] of NAV) {
+    // Failed 2 of 10 repeats on CI with the 10 s poll (2026-12-13): hydration of a cold page can take longer, so poll up to
+    // 15 s and, if nothing is marked yet, reload once and poll again.
+    const marked = async (path: string, want: string[]) => {
       await open(page, path);
-      await expect.poll(() => current(page), { message: path, timeout: 10_000 }).toEqual([label]);
-    }
-    await open(page, '/portal/support?ticket=00000000-0000-0000-0000-000000000000');
-    await expect.poll(() => current(page), { message: 'sub-route', timeout: 10_000 }).toEqual(['SUPPORT']);
+      const first = await expect.poll(() => current(page), { message: path, timeout: 15_000 }).toEqual(want).then(() => true, () => false);
+      if (first) return;
+      await open(page, path);
+      await expect.poll(() => current(page), { message: `${path} (after one reload)`, timeout: 15_000 }).toEqual(want);
+    };
+    for (const [label, path] of NAV) await marked(path, [label]);
+    await marked('/portal/support?ticket=00000000-0000-0000-0000-000000000000', ['SUPPORT']);
     await open(page, '/portal/impact');
     expect(await current(page), 'Overview is active only on exactly /portal').not.toContain('OVERVIEW');
   });
@@ -821,8 +826,11 @@ test.describe('Donor portal responsive (signed in)', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, '/portal');
     const toggle = page.locator('header button[aria-expanded]').filter({ hasNot: page.getByText(/notification/i) }).last();
-    await toggle.click();
-    await expect(page.locator('header').getByRole('link', { name: /^DONATIONS/i }).first()).toBeVisible();
+    // The first click can land before hydration and do nothing (failed once on CI, 2026-12-12): click again until the menu is open.
+    await expect(async () => {
+      if (!(await page.locator('header').getByRole('link', { name: /^DONATIONS/i }).first().isVisible())) await toggle.click();
+      await expect(page.locator('header').getByRole('link', { name: /^DONATIONS/i }).first()).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
     await page.setViewportSize({ width: 844, height: 390 }); await page.waitForTimeout(500);
     const landscape = await page.locator('header').getByRole('link', { name: /^DONATIONS/i }).first().isVisible();
     const pxL = await horizontalOverflow(page);

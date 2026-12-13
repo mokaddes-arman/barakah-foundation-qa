@@ -216,12 +216,17 @@ test.describe('AP-19 … AP-21 Platform, accessibility & responsive (signed in)'
     }
   });
 
-  test(...tc('TC-AP-19-009', 'desktop, single run, TTFB only'), async ({ page }) => {
+  test(...tc('TC-AP-19-009', 'desktop, median of 3 runs, TTFB only'), async ({ page }) => {
     const slow: string[] = [];
     for (const p of ['/admin', '/admin/donations', '/admin/audit']) {
-      await page.goto(p, { waitUntil: 'load' });
-      const ttfb = await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming; return n.responseStart - n.requestStart; });
-      if (ttfb > 800) slow.push(`${p}: TTFB ${Math.round(ttfb)} ms`);
+      // Median of 3 loads: a single sample on a shared CI runner failed 2 of 10 repeats (967 ms once) with no app change.
+      const samples: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        await page.goto(p, { waitUntil: 'load' });
+        samples.push(await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming; return n.responseStart - n.requestStart; }));
+      }
+      const ttfb = samples.sort((a, b) => a - b)[1];
+      if (ttfb > 800) slow.push(`${p}: median TTFB ${Math.round(ttfb)} ms (${samples.map(x => Math.round(x)).join('/')})`);
     }
     expect(slow).toEqual([]);
   });
