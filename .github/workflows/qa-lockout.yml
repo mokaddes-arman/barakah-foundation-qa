@@ -16,11 +16,12 @@ on:
 
 permissions:
   contents: write
+  actions: read # to see whether the other portal workers have finished (ci-wait-for-other-portals.sh)
 
 jobs:
   security:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 500 # up to 7 h waiting for the other portals, then the checks (~60 min)
     defaults:
       run:
         working-directory: automation
@@ -30,6 +31,13 @@ jobs:
       QA_PORTAL: ${{ inputs.portal }}
     steps:
       - uses: actions/checkout@v4
+
+      # Lockout runs only after ALL portal workers finished everything else (the accounts they share must not be locked meanwhile).
+      - name: Wait for the other portal workers
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash automation/scripts/ci-wait-for-other-portals.sh
 
       - name: Write .env from repository secrets
         working-directory: .

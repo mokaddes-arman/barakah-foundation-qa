@@ -3,7 +3,7 @@ name: QA Organization portal
 # Worker 4 of 4. The four portal workflows (qa-base-site, qa-donor-portal, qa-admin-portal, qa-org-portal) start at the
 # same moment and run IN PARALLEL, one worker per portal, to finish the whole suite sooner. Inside this workflow the jobs run one after another
 # (they share the QA accounts): one job per test-case type, then this portal's record-creating flows, then its lockout checks last
-# (they lock QA accounts for ~15 min on purpose). A red job never stops the next one; a cancelled run does.
+# (they lock QA accounts for ~15 min on purpose, so the lockout job also WAITS until all four workers have finished everything else). A red job never stops the next one; a cancelled run does.
 # Every job delivers its OWN report: SCREENSHOTS OF FAILED CASES ONLY (artifact qa-org-<type>-screenshots-N; if the storage quota blocks the upload the
 # screenshots go to the git branch qa-report-parts instead).
 # Manual start: pick one group in "group" to run only that job (default: all).
@@ -28,6 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read # the lockout job looks at the other portal runs
   contents: write # only to save screenshots to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
