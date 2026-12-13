@@ -57,6 +57,7 @@ jobs:
         run: npx playwright test --grep "@${{ inputs.tag }}\b"
 
       - name: Job summary
+        if: always()
         run: |
           node -e '
             const fs = require("fs"); const p = "reports/latest.json";
@@ -73,6 +74,7 @@ jobs:
           '
 
       - name: Upload reports
+        if: always()
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
@@ -97,9 +99,6 @@ jobs:
         run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-${{ inputs.tag }}-reports-${{ github.run_number }}
 
       - name: Remove .env and sessions
+        if: always()
         working-directory: .
         run: rm -f .env && rm -rf automation/.auth
-
-  # Daily lockout / rate-limit checks (docs/qa/07-daily-security-checklist.md). They lock QA accounts on purpose,
-  # so they run after the regression job, never in parallel with it. ~35 min, most of it waiting out the cool-downs.
-  # Not on push: it locks the QA accounts for ~15 min each time.   <- original rule, paused 2026-12-12: now also runs on push

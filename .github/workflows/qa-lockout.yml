@@ -53,6 +53,7 @@ jobs:
         run: npx playwright test --project=security --workers=1
 
       - name: Upload reports
+        if: always()
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
@@ -77,8 +78,6 @@ jobs:
         run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-lockout-reports-${{ github.run_number }}
 
       - name: Remove .env and sessions
+        if: always()
         working-directory: .
         run: rm -f .env && rm -rf automation/.auth
-
-  # Weekly record-creating flows (moved here from qa-weekly.yml on 2026-12-12 so a push to main runs everything).
-  # Runs last: after the security job's account lockouts have cooled down. ~5 h, one worker.
