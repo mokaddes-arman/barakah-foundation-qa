@@ -1,0 +1,19 @@
+name: QA Edge
+
+# All read-only automated tests tagged @Edge. One-off run on 13 Dec 2026 at 07:30 UTC (staggered 15 min apart so the
+# category runs do not pile onto the staging site together). The gate in qa-category.yml refuses any other date for the cron.
+# After the run, comment the schedule out. Manual start (workflow_dispatch) is always allowed.
+on:
+  schedule:
+    - cron: '30 7 13 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      tag: Edge
+    secrets: inherit

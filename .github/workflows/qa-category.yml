@@ -1,0 +1,116 @@
+name: QA category (reusable)
+
+# Runs the read-only automated tests of ONE type tag (e.g. @Functional) and uploads that category's own small report.
+# Called by the thin qa-cat-<tag>.yml workflows. Every test carries exactly one type tag, so the categories together cover the
+# whole read-only suite once. The lockout checks (qa-lockout.yml) and the write flows (qa-org-write.yml) are separate.
+# If the artifact upload fails (quota), the report is saved to the git branch qa-report-parts instead.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - id: g
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%F)" != "2026-12-13" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "Not the planned date; skipping."; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
+
+  run:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45 # one type tag is at most ~90 tests (~15 min)
+    defaults:
+      run:
+        working-directory: automation
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every repository secret mirrors a key in the local .env (KEY:value). Rebuild that file here so
+      # new keys need no workflow change. Values stay masked in logs; the file is deleted at the end.
+      - name: Write .env from repository secrets
+        working-directory: .
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          node -e '
+            const s = JSON.parse(process.env.SECRETS_JSON);
+            const lines = Object.entries(s).filter(([k]) => !/^(github_token|ACTIONS_)/i.test(k)).map(([k, v]) => `${k}:${v}`);
+            require("fs").writeFileSync(".env", lines.join("\n") + "\n", { mode: 0o600 });
+            console.log(`Wrote ${lines.length} keys to .env`);
+          '
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install browsers (Chromium; Firefox + WebKit for the cross-browser smoke TC-BS-01-021)
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      - name: Run suite
+        id: tests
+        run: npx playwright test --grep "@${{ inputs.tag }}\b"
+
+      - name: Job summary
+        run: |
+          node -e '
+            const fs = require("fs"); const p = "reports/latest.json";
+            if (!fs.existsSync(p)) { console.log("No report produced."); process.exit(0); }
+            const { runId } = JSON.parse(fs.readFileSync(p, "utf8"));
+            const d = JSON.parse(fs.readFileSync(`reports/${runId}/results.json`, "utf8"));
+            const t = d.totals;
+            const lines = [`## QA ${{ inputs.tag }} (${runId})`, "",
+              `| Tests | Passed | Failed | Flaky | Skipped | Pass rate | Bugs |`, `|---|---|---|---|---|---|---|`,
+              `| ${t.total} | ${t.passed} | ${t.failed} | ${t.flaky} | ${t.skipped + t.notRun} | ${t.passRate}% | ${d.bugs.length} |`, ""];
+            for (const b of d.bugs) lines.push(`- **${b.bugId}** (${b.severity}, ${b.classification}): ${b.title.replace(/\|/g, "/")}`);
+            lines.push("", "Download the **qa-${{ inputs.tag }}-reports-N** artifact for dashboard.html, test-report.xlsx and bug-report.html.");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload reports
+        id: upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true # a storage-quota problem must not hide the test result
+        with:
+          name: qa-${{ inputs.tag }}-reports-${{ github.run_number }}
+          path: |
+            automation/reports/
+            !automation/reports/**/artifacts/**
+            !automation/reports/**/playwright-html/**
+            !automation/reports/**/*.zip
+            !automation/reports/**/*.webm
+          retention-days: 7
+
+      # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
+      # so the combined report still has it.
+      - name: Fallback - save the report to branch qa-report-parts
+        if: always() && steps.upload.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-${{ inputs.tag }}-reports-${{ github.run_number }}
+
+      - name: Remove .env and sessions
+        working-directory: .
+        run: rm -f .env && rm -rf automation/.auth
+
+  # Daily lockout / rate-limit checks (docs/qa/07-daily-security-checklist.md). They lock QA accounts on purpose,
+  # so they run after the regression job, never in parallel with it. ~35 min, most of it waiting out the cool-downs.
+  # Not on push: it locks the QA accounts for ~15 min each time.   <- original rule, paused 2026-12-12: now also runs on push
