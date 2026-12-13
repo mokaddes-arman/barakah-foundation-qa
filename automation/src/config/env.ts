@@ -47,5 +47,8 @@ export const env = {
 /** Values that must never appear in reports (used by the reporter to scrub text). */
 export function secretValues(): string[] {
   const keys = new Set([...Object.keys(raw), ...Object.keys(process.env)].filter(k => /PASSWORD$|SECRET|_KEY$|TOKEN$|^CARD_(NUMBER|CVV)$/.test(k)));
-  return [...keys].map(k => process.env[k] || raw[k]).filter((v): v is string => !!v && v.length >= 4);
+  const found = [...keys].map(k => process.env[k] || raw[k]).filter((v): v is string => !!v && v.length >= 4);
+  // Derived QA account passwords (src/config/accounts.ts) are not in .env, so add them here (lazy require: accounts.ts imports env).
+  try { found.push(...(require('./accounts') as typeof import('./accounts')).derivedSecrets()); } catch { /* no seed available */ }
+  return found;
 }

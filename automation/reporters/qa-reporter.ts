@@ -53,7 +53,7 @@ export default class QaReporter implements Reporter {
     for (const test of this.suite.allTests()) {
       const project = test.parent.project()?.name || '';
       const last = test.results[test.results.length - 1];
-      if (project === 'setup') {
+      if (project === 'setup' || project === 'provision') {
         if (last && last.status !== 'passed' && last.status !== 'skipped') {
           setupErrors.push(`${test.title}: ${scrub((last.error?.message || last.status).split('\n')[0])}`);
         }

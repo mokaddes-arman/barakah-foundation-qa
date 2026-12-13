@@ -44,6 +44,8 @@ export default defineConfig({
   },
   projects: [
     { name: 'setup', testMatch: /auth\.setup\.ts/ },
+    // Creates the extra QA accounts (src/config/accounts.ts) once, idempotently, so no case has to skip for lack of data.
+    { name: 'provision', testMatch: /provision\.setup\.ts/, dependencies: ['setup'] },
     { name: 'public', testDir: './tests/public' },
     { name: 'api', testDir: './tests/api' },
     // Donor portal: auth pages logged out (donor), signed-in pages with the verified QA donor (donor-portal).
@@ -52,13 +54,13 @@ export default defineConfig({
       name: 'donor-portal',
       testDir: './tests/donor',
       testMatch: /donor-portal\.spec\.ts$/,
-      dependencies: ['setup'],
+      dependencies: ['setup', 'provision'],
       use: { storageState: DONOR_STATE },
     },
     {
       name: 'org',
       testDir: './tests/org',
-      dependencies: ['setup'],
+      dependencies: ['setup', 'provision'],
       use: { storageState: ORG_STATE },
     },
     {

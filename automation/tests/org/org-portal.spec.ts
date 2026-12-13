@@ -1,4 +1,5 @@
 import type { BrowserContext } from '@playwright/test';
+import { account } from '../../src/config/accounts';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ORG_B_STATE } from '../../src/config/paths';
@@ -120,34 +121,6 @@ test.describe('OP-05 … OP-10 Portal pages (view only)', () => {
     expect(first, 'first countries in the child form').toEqual(['Bangladesh', 'Pakistan', 'United States']);
   });
 
-  test(...tc('TC-OP-06-015', 'UI half: locked message, on QA Org B (QA Org A has approved children since 2026-12-03)'), async ({ orgUpdates, page, browser }) => {
-    await orgUpdates.open();
-    // Once an org has an approved child, its update form opens (the child list has real options): nothing to lock.
-    const childOptions = await page.locator('main form select').first().locator('option').count().catch(() => 0);
-    let target = page;
-    let ctx: BrowserContext | undefined;
-    if (childOptions > 1) {
-      ctx = await browser.newContext({ storageState: ORG_B_STATE });
-      target = await ctx.newPage();
-      await target.goto('/organization/updates'); await target.waitForLoadState('load');
-      test.skip(new URL(target.url()).pathname !== '/organization/updates', 'Blocked: QA Org B not signed in');
-      const bOptions = await target.locator('main form select').first().locator('option').count().catch(() => 0);
-      test.skip(bOptions > 1, 'QA Org A and Org B both have approved children: no locked org to check');
-    }
-    await expect(target.getByText('Updates can be sent once Barakah has approved at least one child profile.')).toBeVisible();
-    await expect(target.locator('main form textarea')).toHaveCount(0);
-    await ctx?.close();
-  });
-
-  test(...tc('TC-OP-07-009'), async ({ orgFunds, page }) => {
-    await orgFunds.open();
-    await expect(page.getByText('Confirm receipt').first()).toBeVisible();
-    const waiting = page.getByText('No distributions are waiting for confirmation.');
-    test.skip(!(await waiting.isVisible()), 'Distributions exist for the QA org, so the empty state does not apply');
-    // Weekly runs record a $0.01 distribution to the QA org (TC-AP-05-007), so confirmed receipts usually exist.
-    test.skip(!(await page.getByText('No confirmed receipts yet.').isVisible()), 'The QA org has confirmed receipts (weekly distribution test), so the empty state does not apply');
-  });
-
   test(...tc('TC-OP-08-001'), async ({ orgDocuments: d, page }) => {
     await d.open();
     expect((await d.category.locator('option').allInnerTexts()).map(s => s.trim()))
@@ -164,13 +137,6 @@ test.describe('OP-05 … OP-10 Portal pages (view only)', () => {
     await expect(m.body).toHaveAttribute('maxlength', '5000');
     await expect(page.getByText(/A safeguarding concern routes straight to Compliance/)).toBeVisible();
     await expect(m.send).toBeVisible();
-  });
-
-  test(...tc('TC-OP-09-006'), async ({ orgMessages: m, page }) => {
-    await m.open();
-    const none = page.getByText('No messages yet.');
-    test.skip(!(await none.isVisible()), 'The QA org already has messages');
-    await expect(none).toBeVisible();
   });
 
   test(...tc('TC-OP-10-001'), async ({ orgProfile: p, page }) => {
@@ -214,5 +180,32 @@ test.describe('OP-13 / OP-14 Accessibility & responsive (signed in)', () => {
   test(...tc('TC-OP-14-008'), async ({ page }) => {
     const problems = await overflowSweep(page, ['/organization/children', '/organization/funds', '/organization/documents', '/organization/messages', '/organization/profile'], [360]);
     expect(problems).toEqual([]);
+  });
+});
+
+/**
+ * Empty-state cases run as a FRESH organization (account qa-fresh-org-1: approved, no children, receipts, documents or
+ * messages; created by tests/setup/provision.setup.ts). QA Org A and B accumulate data from the weekly flows, so they cannot show
+ * these states; a fresh org always can, and nothing here ever skips.
+ */
+test.describe('Empty states (fresh QA organization)', () => {
+  test.use({ storageState: account('qa-fresh-org-1').state });
+
+  test(...tc('TC-OP-06-015', 'UI half: locked message, on a fresh QA organization (no approved child)'), async ({ orgUpdates, page }) => {
+    await orgUpdates.open();
+    await expect(page.getByText('Updates can be sent once Barakah has approved at least one child profile.')).toBeVisible();
+    await expect(page.locator('main form textarea')).toHaveCount(0);
+  });
+
+  test(...tc('TC-OP-07-009', 'empty states on a fresh QA organization (no distributions, no receipts)'), async ({ orgFunds, page }) => {
+    await orgFunds.open();
+    await expect(page.getByText('Confirm receipt').first()).toBeVisible();
+    await expect(page.getByText('No distributions are waiting for confirmation.')).toBeVisible();
+    await expect(page.getByText('No confirmed receipts yet.')).toBeVisible();
+  });
+
+  test(...tc('TC-OP-09-006', 'empty state on a fresh QA organization (no messages)'), async ({ orgMessages: m, page }) => {
+    await m.open();
+    await expect(page.getByText('No messages yet.')).toBeVisible();
   });
 });
