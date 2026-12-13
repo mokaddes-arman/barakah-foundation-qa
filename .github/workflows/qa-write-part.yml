@@ -1,36 +1,28 @@
-name: QA org-write flows
+name: QA write flows part (reusable)
 
-# Record-creating flows (payments, email links, throttle waits, ~3-5 h, one worker).
-# Own workflow because it changes shared QA state: it locks QA accounts for ~15 min (lockout) / creates records (write flows).
-# Staggered after the 13 category workflows. Do not start it while another QA workflow is running.
+# One area of the record-creating flows (QA_ORG_WRITE=1, one worker, no retries). Called by the thin qa-write-<area>.yml workflows.
+# The area is a list of spec files that must stay together (e.g. admin-rbac-writes needs the records admin-records creates).
+# Manual only. If the artifact upload fails (quota), the report goes to the git branch qa-report-parts instead.
 on:
-  # ONE-OFF run on 13 Dec 2026 (gate job refuses any other date). Comment out afterwards.
-  schedule:
-    - cron: '30 10 13 12 *'
-  workflow_dispatch: # manual start from the Actions tab (always allowed)
-
-concurrency:
-  group: qa-org-write
-  cancel-in-progress: false
+  workflow_call:
+    inputs:
+      name:
+        type: string
+        required: true
+      files:
+        type: string
+        required: true
+      timeout:
+        type: number
+        default: 90
 
 permissions:
   contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
-  gate:
+  run:
     runs-on: ubuntu-latest
-    outputs:
-      run: ${{ steps.g.outputs.run }}
-    steps:
-      - id: g
-        run: |
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%F)" != "2026-12-13" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "Not the planned date; skipping."; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
-
-  org-write:
-    needs: gate
-    if: needs.gate.outputs.run == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 330 # 422 tests on one worker (payments, email links, throttle waits); GitHub-hosted cap is 360
+    timeout-minutes: ${{ inputs.timeout }}
     defaults:
       run:
         working-directory: automation
@@ -63,15 +55,15 @@ jobs:
       - name: Install browsers (Chromium; WebKit for the phone proxies in org-edge-flows)
         run: npx playwright install --with-deps chromium webkit
 
-      - name: Run write flows
-        run: npx playwright test --project=org-write --workers=1
+      - name: Run write flows (${{ inputs.name }})
+        run: npx playwright test --project=org-write --workers=1 ${{ inputs.files }}
 
       - name: Upload reports
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
         with:
-          name: qa-weekly-reports-${{ github.run_number }}
+          name: qa-write-${{ inputs.name }}-reports-${{ github.run_number }}
           path: |
             automation/reports/
             !automation/reports/**/artifacts/**
@@ -88,7 +80,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN: ${{ github.run_number }}
-        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-weekly-reports-${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/reports qa-write-${{ inputs.name }}-reports-${{ github.run_number }}
 
       - name: Remove .env and sessions
         working-directory: .

@@ -1,0 +1,19 @@
+name: QA write flows - admin-config
+
+# Admin configuration: custom code, MFA, sessions, settings, site content, users. Expected run time ~20 min.
+# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
+# together with another QA workflow (shared QA accounts).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: admin-config
+      files: 'weekly/admin-custom-code weekly/admin-mfa weekly/admin-sessions weekly/admin-settings weekly/admin-site-content weekly/admin-users'
+      timeout: 60
+    secrets: inherit

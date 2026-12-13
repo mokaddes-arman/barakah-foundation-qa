@@ -1,0 +1,19 @@
+name: QA write flows - email-contact
+
+# Email-link flows, contact form, chat (real model calls), load smoke. Expected run time ~20 min.
+# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
+# together with another QA workflow (shared QA accounts).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: email-contact
+      files: 'weekly/email-flows weekly/contact weekly/chat weekly/load-smoke'
+      timeout: 60
+    secrets: inherit

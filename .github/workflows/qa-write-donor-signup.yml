@@ -1,0 +1,19 @@
+name: QA write flows - donor-signup
+
+# Donor sign-up API and rate probes (waits out sign-up rate limits, ~40 min). Expected run time ~40 min.
+# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
+# together with another QA workflow (shared QA accounts).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: donor-signup
+      files: 'weekly/donor-signup weekly/rate-probes'
+      timeout: 90
+    secrets: inherit

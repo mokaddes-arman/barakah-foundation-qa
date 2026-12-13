@@ -1,0 +1,19 @@
+name: QA write flows - admin-records
+
+# Admin records: beneficiaries, sponsorships, recipient organizations, RBAC writes. Expected run time ~15 min.
+# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
+# together with another QA workflow (shared QA accounts).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: admin-records
+      files: 'weekly/admin-records weekly/admin-rbac-writes'
+      timeout: 60
+    secrets: inherit

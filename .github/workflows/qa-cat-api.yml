@@ -1,11 +1,8 @@
 name: QA API
 
-# All read-only automated tests tagged @API. One-off run on 13 Dec 2026 at 07:45 UTC (staggered 15 min apart so the
-# category runs do not pile onto the staging site together). The gate in qa-category.yml refuses any other date for the cron.
-# After the run, comment the schedule out. Manual start (workflow_dispatch) is always allowed.
+# All read-only automated tests tagged @API. Manual start only (Actions tab > Run workflow); no schedule.
+# Run the category workflows one at a time.
 on:
-  schedule:
-    - cron: '45 7 13 12 *'
   workflow_dispatch:
 
 permissions:

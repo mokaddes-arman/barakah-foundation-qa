@@ -1,0 +1,19 @@
+name: QA write flows - org-portal
+
+# Org portal writes (QA Org A, registration lifecycle). Expected run time ~25 min.
+# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
+# together with another QA workflow (shared QA accounts).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: org-portal
+      files: 'org-write/'
+      timeout: 60
+    secrets: inherit

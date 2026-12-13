@@ -1,0 +1,19 @@
+name: QA write flows - donor-payments
+
+# Donor payments, checkout, Stripe sandbox, donor sessions and writes. Expected run time ~40 min.
+# Manual start only (Actions tab > Run workflow); no schedule. Creates labelled QA records: run these one at a time, never
+# together with another QA workflow (shared QA accounts).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    uses: ./.github/workflows/qa-write-part.yml
+    with:
+      name: donor-payments
+      files: 'weekly/donor-payments weekly/donor-writes weekly/donor-sessions weekly/donate-checkout weekly/payments weekly/stripe-sandbox'
+      timeout: 90
+    secrets: inherit

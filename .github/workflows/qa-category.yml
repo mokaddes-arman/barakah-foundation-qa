@@ -15,18 +15,7 @@ permissions:
   contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
-  gate:
-    runs-on: ubuntu-latest
-    outputs:
-      run: ${{ steps.g.outputs.run }}
-    steps:
-      - id: g
-        run: |
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%F)" != "2026-12-13" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "Not the planned date; skipping."; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
-
   run:
-    needs: gate
-    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45 # one type tag is at most ~90 tests (~15 min)
     defaults:
