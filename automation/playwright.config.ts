@@ -24,7 +24,8 @@ export default defineConfig({
   fullyParallel: true,
   // Gentle on the shared staging site.
   workers: process.env.CI ? 2 : 3,
-  retries: 1,
+  // Owner decision 2026-12-14: no retries. A case that fails once is reported as failed (never "flaky"); a skipped case is reported as failed too (reporters/qa-reporter.ts).
+  retries: 0,
   forbidOnly: !!process.env.CI,
   reporter: [
     ['list'],

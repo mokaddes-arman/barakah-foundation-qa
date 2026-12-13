@@ -48,6 +48,7 @@ export default class QaReporter implements Reporter {
     const results: ResultRow[] = [];
     const coveredBy = new Map<string, Status>();
     const setupErrors: string[] = [];
+    let skippedAsFailed = 0;
 
     for (const test of this.suite.allTests()) {
       const project = test.parent.project()?.name || '';
@@ -64,13 +65,15 @@ export default class QaReporter implements Reporter {
       const outcome = test.outcome();
       let status: Status;
       if (!last) status = 'Not run';
-      else if (outcome === 'skipped') status = 'Skipped';
+      else if (outcome === 'skipped') { status = 'Failed'; skippedAsFailed++; } // owner rule 2026-12-14: no skips; an unconfirmed case is a failure
       else if (outcome === 'flaky') status = 'Flaky';
       else if (outcome === 'unexpected') status = 'Failed';
       else status = 'Passed';
 
-      const failed = test.results.find(r => r.status === 'failed' || r.status === 'timedOut') && status === 'Failed' ? last : undefined;
-      const message = failed ? scrub([failed.error?.message, ...(failed.errors || []).slice(1).map(e => e.message)].filter(Boolean).join('\n')) : '';
+      const skipNote0 = test.annotations.find(a => a.type === 'skip' || a.type === 'fixme')?.description || (last?.annotations || []).find(a => a.type === 'skip')?.description;
+      const failed = test.results.find(r => r.status === 'failed' || r.status === 'timedOut') && status === 'Failed' && outcome !== 'skipped' ? last : undefined;
+      const message = outcome === 'skipped' && status === 'Failed' ? scrub(`Case not confirmed (it was skipped, which counts as a failure): ${skipNote0 || 'no reason given'}`)
+        : failed ? scrub([failed.error?.message, ...(failed.errors || []).slice(1).map(e => e.message)].filter(Boolean).join('\n')) : '';
       let screenshot: string | undefined;
       let trace: string | undefined;
       if (failed) {
@@ -105,7 +108,7 @@ export default class QaReporter implements Reporter {
         status,
         durationMs: test.results.reduce((s, r) => s + r.duration, 0),
         retries: Math.max(0, test.results.length - 1),
-        failureKind: failed ? kindOf(message, failed.status) : '',
+        failureKind: failed ? kindOf(message, failed.status) : outcome === 'skipped' ? kindOf('', 'skipped') : '',
         summary: summarizeError(message),
         error: message,
         location: `${path.relative(this.config.rootDir, test.location.file).split(path.sep).join('/')}:${test.location.line}`,
@@ -115,7 +118,7 @@ export default class QaReporter implements Reporter {
         evidence: [...test.annotations, ...(last?.annotations || [])]
           .filter(a => a.type === 'evidence' && a.description).map(a => scrub(a.description!))
           .filter((v, i, all) => all.indexOf(v) === i).join(' · ') || undefined,
-        skipReason: status === 'Skipped' ? skipNote || (last?.status === 'skipped' && setupErrors.length ? 'Blocked: authentication setup failed' : undefined) : undefined,
+        skipReason: (outcome as string) === 'skipped' ? skipNote || (last?.status === 'skipped' && setupErrors.length ? 'Blocked: authentication setup failed' : undefined) : undefined,
       });
     }
     results.sort((a, b) => a.tcId.localeCompare(b.tcId));
@@ -189,6 +192,8 @@ export default class QaReporter implements Reporter {
     const line = `QA reports → ${this.runDir}\n  Dashboard: dashboard.html · Excel: test-report.xlsx · Bugs: bug-report.html / bug-report.md\n  ${totals.total} tests · ${totals.passed} passed · ${totals.failed} failed · ${totals.flaky} flaky · ${totals.skipped} skipped · pass rate ${totals.passRate}%`;
     console.log('\n' + line);
     if (!process.env.CI && process.env.OPEN_DASHBOARD !== '0') openFile(dashboard);
+    // A skipped case is unconfirmed, so it fails the run even though Playwright's own exit code ignores skips.
+    if (skippedAsFailed && result.status === 'passed') return { status: 'failed' as const };
   }
 }
 
