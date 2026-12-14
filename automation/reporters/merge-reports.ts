@@ -11,7 +11,7 @@ import path from 'path';
 import { writeExcel } from './lib/excel';
 import { writeBugReports } from './lib/bugs';
 import { writeDashboard } from './lib/dashboard';
-import { CoverageRow, ReportData, ResultRow, BugRow, Completeness, severityFor, totalsOf } from './lib/model';
+import { CoverageRow, ReportData, ResultRow, BugRow, Completeness, CLASSIFICATIONS, classify, rootCauseOf, severityFor, totalsOf } from './lib/model';
 import { loadCatalog } from '../src/utils/catalog';
 
 const [inputDir, outDir] = process.argv.slice(2);
@@ -60,11 +60,15 @@ for (const p of parts) for (const c of p.data.coverage) {
 // job crashed, its report is missing, a spec was dropped from the workflows) becomes a failed result + a bug. Cases with no
 // automation at all (manual only) are listed as a gap; cases only the yearly workflow automates are listed separately.
 const TC = /TC-[A-Z]{2}-\d{2}-\d{3}/g;
+// Source without comment lines (starting with //, slash-star, or a JSDoc " * ") and without trailing " // ..." comments.
+// Glob strings in page.route() and URLs such as 'https://...' are kept (a trailing comment needs whitespace before the //).
+const stripComments = (src: string) => src.split('\n').filter(l => !/^\s*(\/\/|\/\*|\*)/.test(l)).map(l => l.replace(/\s\/\/\s.*$/, '')).join('\n');
 function idsIn(dir: string): Set<string> {
   const out = new Set<string>();
   const walk = (d: string) => { for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) {
     const p = path.join(d, e.name);
-    if (e.isDirectory()) walk(p); else if (/\.ts$/.test(e.name)) for (const m of fs.readFileSync(p, 'utf8').matchAll(TC)) out.add(m[0]);
+    // Comments do not count: a case only NAMED in a comment ("not automated: TC-AP-05-021") is not automated.
+    if (e.isDirectory()) walk(p); else if (/\.ts$/.test(e.name)) for (const m of stripComments(fs.readFileSync(p, 'utf8')).matchAll(TC)) out.add(m[0]);
   } };
   walk(dir); return out;
 }
@@ -86,12 +90,24 @@ for (const c of catalog.values()) {
       docEnv: c.env, project: '(none)', status: 'Failed', durationMs: 0, retries: 0, failureKind: 'Error', summary: 'no result from any job', error: why,
       location: '', preconditions: c.preconditions, steps: c.steps, expected: c.expected });
     missingBugs.push({ bugId: `BUG-${c.id.replace(/^TC-/, '')}-NORESULT`, tcId: c.id, title: `${c.title}: no result from any job`.slice(0, 200), severity: severityFor(c.priority, c.type),
-      priority: c.priority, portal: c.portal, module: `${c.moduleId} ${c.moduleName}`.trim(), classification: 'Needs triage', preconditions: c.preconditions, steps: c.steps,
+      priority: c.priority, portal: c.portal, module: `${c.moduleId} ${c.moduleName}`.trim(), classification: 'Test automation issue',
+      triage: 'automated, but no CI job reported it (job crashed, report lost, or the spec/tag is not run by any workflow)', preconditions: c.preconditions, steps: c.steps,
       expected: c.expected, actual: why, location: '', environment: parts[0].data.run.baseUrl, status: 'New' });
   } else if (yearlyIds.has(c.id)) yearlyOnly.push(c.id);
   else notAutomated.push(c.id);
 }
 results.sort((a, b) => a.tcId.localeCompare(b.tcId));
+// One definite class per bug, decided on the merged results (a part made by an older reporter may still say "Needs triage").
+for (const b of bugs) {
+  const r = results.find(x => x.tcId === b.tcId && x.status === 'Failed' && (!b.location || x.location === b.location)) || results.find(x => x.tcId === b.tcId && x.status === 'Failed');
+  if (!r) { // setup rows (BUG-SETUP) have no result row of their own
+    if (!CLASSIFICATIONS.includes(b.classification)) b.classification = /net::ERR|ECONN|ENOTFOUND/.test(b.actual) ? 'Environment issue' : 'Test automation issue';
+    continue;
+  }
+  const c = classify(r);
+  b.classification = c.classification; b.triage = c.triage;
+  b.rootCause = c.classification === 'Blocked by another failure' ? rootCauseOf(r, results) : undefined;
+}
 bugs.push(...missingBugs);
 const completeness: Completeness = { catalog: catalog.size, executed: catalog.size - missing.length - notAutomated.length - yearlyOnly.length, missing, notAutomated, yearlyOnly,
   manual: notAutomated.map(id => { const c = catalog.get(id)!; return { tcId: id, title: c.title, portal: c.portal, priority: c.priority, type: c.type }; }) };

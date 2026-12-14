@@ -45,8 +45,14 @@ export async function registerUnverifiedDonor(a: QaAccount): Promise<void> {
   expect((await donorSignIn(a)).status, `${a.tag} is registered and unverified`).toBe(403);
 }
 
+async function resendVerification(a: QaAccount) {
+  const api = await pwRequest.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } });
+  try { await api.post('/api/auth/send-verification-email', { headers: H, failOnStatusCode: false, data: JSON.stringify({ email: a.email, callbackURL: '/portal' }) }); }
+  finally { await api.dispose(); }
+}
+
 async function openLink(browser: Browser, link: string) {
-  const ctx = await browser.newContext({ baseURL: env.BASE_URL });
+  const ctx = await browser.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } }) /* never inherit the project's saved session */;
   try { const page = await ctx.newPage(); await page.goto(link); await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => undefined); } finally { await ctx.close(); }
 }
 
@@ -61,16 +67,21 @@ export async function ensureVerifiedDonor(browser: Browser, a: QaAccount): Promi
       expect([200, 201], `sign-up of ${a.tag} (status ${status})`).toContain(status);
       recordNewAccount(a, 'verified donor created for this case');
     } else if (r.status === 403) {
-      const api = await pwRequest.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } });
-      await api.post('/api/auth/send-verification-email', { headers: H, failOnStatusCode: false, data: JSON.stringify({ email: a.email, callbackURL: '/portal' }) });
-      await api.dispose();
+      await resendVerification(a);
     }
-    const mail = await waitForMail({ to: a.email, since, subject: /verif|confirm/i, timeoutMs: 240_000 });
-    await openLink(browser, extractLink(mail, /verify|token/i));
+    // Site mail can take several minutes (run 49191559214: qa-donor-c's mail came after the 240 s wait, so provisioning failed and
+    // blocked the whole donor-portal project). Wait, then resend once and wait again before giving up.
+    const mail = await waitForMail({ to: a.email, since, subject: /verif|confirm/i, timeoutMs: 240_000 }).catch(async () => {
+      if ((await donorSignIn(a)).status === 200) return null; // verified meanwhile (another job opened an earlier link)
+      const again = new Date();
+      await resendVerification(a);
+      return waitForMail({ to: a.email, since: again, subject: /verif|confirm/i, timeoutMs: 300_000 });
+    });
+    if (mail) await openLink(browser, extractLink(mail, /verify|token/i));
     r = await donorSignIn(a);
   }
   expect(r.status, `${a.tag} signs in (verified)`).toBe(200);
-  const ctx = await browser.newContext({ baseURL: env.BASE_URL });
+  const ctx = await browser.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } }) /* never inherit the project's saved session */;
   await ctx.addCookies(r.cookies.map(c => { const [name, ...v] = c.split('='); return { name, value: v.join('='), url: env.BASE_URL }; }));
   fs.mkdirSync(path.dirname(a.state), { recursive: true });
   await ctx.storageState({ path: a.state });

@@ -4,3 +4,4 @@ reports/
 test-results/
 playwright-report/
 new-qa-accounts/
+.carry/

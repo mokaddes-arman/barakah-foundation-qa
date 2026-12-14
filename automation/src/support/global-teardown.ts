@@ -4,7 +4,7 @@ import path from 'path';
 import { chromium } from '@playwright/test';
 import { env } from '../config/env';
 import { hasStripeSandbox, isAutomationAlias, stripe } from '../utils/stripe';
-import { ADMIN_STATE } from '../config/paths';
+import { ADMIN_STATE, CARRY_DIR } from '../config/paths';
 import { QA_FLOAT } from '../data/float';
 import { clickAndSave, donationDetail, RefundForm, refundQaGifts, deactivateProbeSponsorships, declineProbeProfileChange, RecipientDetailPage, restoreQaChild, retireProbeBeneficiaries, RecipientsPage, resolveProbeTickets, returnProbeSubmissions, returnProbeUpdates, reviewProbeDocuments } from '../pages/admin/AdminPages';
 
@@ -165,7 +165,7 @@ export default async function globalTeardown() {
     await step('QA donor run gifts', async () => {
       type G = { dn: string; kind: string; session?: string; sub?: string; sps?: string; since?: number; pis?: string[] };
       const file = path.join(os.tmpdir(), `barakah-donor-payments-${runId}.json`);
-      const carryFile = path.join(os.tmpdir(), 'barakah-donor-payments-carry.json');
+      const carryFile = path.join(CARRY_DIR, 'barakah-donor-payments-carry.json'); // kept between CI runs (QA_CARRY_DIR + actions/cache)
       const carried = (fs.existsSync(carryFile) ? JSON.parse(fs.readFileSync(carryFile, 'utf8')) : []) as G[];
       const run = (fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { gifts?: G[] }).gifts ?? [] : []);
       const gifts = [...carried, ...run.filter(g => !carried.some(c => c.dn === g.dn))]

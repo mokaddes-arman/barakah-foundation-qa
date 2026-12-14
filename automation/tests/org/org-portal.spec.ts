@@ -1,5 +1,6 @@
 import type { BrowserContext } from '@playwright/test';
-import { account } from '../../src/config/accounts';
+import { account, accountProblem } from '../../src/config/accounts';
+import { failIf } from '../../src/utils/blocked';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ORG_B_STATE } from '../../src/config/paths';
@@ -190,6 +191,7 @@ test.describe('OP-13 / OP-14 Accessibility & responsive (signed in)', () => {
  */
 test.describe('Empty states (fresh QA organization)', () => {
   test.use({ storageState: account('qa-fresh-org-1').state });
+  test.beforeEach(() => { const why = accountProblem(account('qa-fresh-org-1')); failIf(why, why || ''); });
 
   test(...tc('TC-OP-06-015', 'UI half: locked message, on a fresh QA organization (no approved child)'), async ({ orgUpdates, page }) => {
     await orgUpdates.open();

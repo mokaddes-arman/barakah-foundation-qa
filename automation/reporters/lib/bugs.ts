@@ -1,13 +1,13 @@
 import fs from 'fs';
 import path from 'path';
-import { BugRow, ReportData, severityFor } from './model';
+import { BugRow, CLASSIFICATIONS, CLASS_HELP, ReportData, severityFor } from './model';
 
 const SEV_ORDER = { Critical: 0, High: 1, Medium: 2, Low: 3 } as const;
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function sorted(bugs: BugRow[]): BugRow[] {
   return [...bugs].sort((a, b) =>
-    (a.classification === b.classification ? 0 : a.classification === 'Product defect' ? -1 : 1) ||
+    (CLASSIFICATIONS.indexOf(a.classification) - CLASSIFICATIONS.indexOf(b.classification)) ||
     SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || a.tcId.localeCompare(b.tcId));
 }
 
@@ -19,7 +19,8 @@ function stepsList(steps: string): string[] {
 export function writeBugReports(data: ReportData, runDir: string) {
   const bugs = sorted(data.bugs);
   const count = (k: BugRow['severity']) => bugs.filter(b => b.severity === k).length;
-  const defects = bugs.filter(b => b.classification === 'Product defect').length;
+  const byClass = CLASSIFICATIONS.map(c => [c, bugs.filter(b => b.classification === c).length] as const);
+  const classLine = byClass.filter(([, n]) => n).map(([c, n]) => `${n} ${c.toLowerCase()}`).join(', ') || 'none';
   const flaky = data.results.filter(r => r.status === 'Flaky');
 
   /* ---------- Markdown ---------- */
@@ -28,8 +29,8 @@ export function writeBugReports(data: ReportData, runDir: string) {
   md.push(`- **Environment:** ${data.run.baseUrl}`);
   md.push(`- **Run finished:** ${data.run.finishedAt.replace('T', ' ').slice(0, 19)} UTC · ${data.run.browser} · Playwright ${data.run.playwrightVersion}`);
   md.push(`- **Result:** ${data.totals.total} tests · ${data.totals.passed} passed · ${data.totals.failed} failed · ${data.totals.flaky} flaky · ${data.totals.skipped} skipped`);
-  md.push(`- **Bugs:** ${bugs.length} (${defects} product defects, ${bugs.length - defects} need triage) · Critical ${count('Critical')} · High ${count('High')} · Medium ${count('Medium')} · Low ${count('Low')}`, '');
-  md.push('**Classification.** *Product defect* = an assertion about the documented expected result failed. *Needs triage* = the test could not complete (timeout, missing element, network), so check whether the product or the test is at fault before filing.', '');
+  md.push(`- **Bugs:** ${bugs.length} (${classLine}) · Critical ${count('Critical')} · High ${count('High')} · Medium ${count('Medium')} · Low ${count('Low')}`, '');
+  md.push('**Classification** (every bug has exactly one):', '', ...CLASSIFICATIONS.map(c => `- *${c}*: ${CLASS_HELP[c]}`), '');
   if (!bugs.length) md.push('_No failures in this run._', '');
   // Cases nobody automated are tested by hand: listed in the same table, Source = Manual (owner decision 2026-12-14).
   const manual = data.completeness?.manual || [];
@@ -40,7 +41,8 @@ export function writeBugReports(data: ReportData, runDir: string) {
   for (const b of bugs) {
     md.push(`## ${b.bugId}: ${b.title}`, '');
     md.push(`| Field | Value |`, `|---|---|`);
-    md.push(`| Test case | ${b.tcId} |`, `| Severity / priority | ${b.severity} / ${b.priority} |`, `| Classification | ${b.classification} |`);
+    md.push(`| Test case | ${b.tcId} |`, `| Severity / priority | ${b.severity} / ${b.priority} |`, `| Classification | ${b.classification}${b.triage ? ` (${b.triage})` : ''} |`);
+    if (b.rootCause) md.push(`| Blocked by | ${b.rootCause} (fix that one first) |`);
     md.push(`| Portal / module | ${b.portal} / ${b.module} |`, `| Environment | ${b.environment} |`, `| Automated spec | \`${b.location}\` |`, `| Status | ${b.status} |`, '');
     if (b.preconditions) md.push(`**Preconditions:** ${b.preconditions}`, '');
     md.push('**Steps to reproduce**', '');
@@ -73,9 +75,10 @@ export function writeBugReports(data: ReportData, runDir: string) {
   };
   const cards = bugs.map(b => `
   <article class="bug" id="${esc(b.bugId)}">
-    <header><span class="sev ${b.severity.toLowerCase()}">${b.severity}</span><span class="cls">${b.classification}</span><h2>${esc(b.bugId)}: ${esc(b.title)}</h2></header>
+    <header><span class="sev ${b.severity.toLowerCase()}">${b.severity}</span><span class="cls" title="${esc(b.triage || '')}">${b.classification}</span><h2>${esc(b.bugId)}: ${esc(b.title)}</h2></header>
     <dl>
       <dt>Test case</dt><dd>${esc(b.tcId)} (${esc(b.priority)})</dd>
+      ${b.rootCause ? `<dt>Blocked by</dt><dd><a href="#${esc(b.rootCause)}">${esc(b.rootCause)}</a> (fix that one first)</dd>` : ''}
       <dt>Portal / module</dt><dd>${esc(b.portal)} / ${esc(b.module)}</dd>
       <dt>Environment</dt><dd>${esc(b.environment)}</dd>
       <dt>Automated spec</dt><dd><code>${esc(b.location)}</code></dd>
@@ -112,13 +115,13 @@ img{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:12p
 <p class="sub">${esc(data.run.runId)} · ${esc(data.run.baseUrl)} · finished ${esc(data.run.finishedAt.replace('T', ' ').slice(0, 19))} UTC</p>
 <div class="kpis">
 <div class="kpi"><b>${bugs.length}</b><span>Bugs in this run</span></div>
-<div class="kpi"><b>${defects}</b><span>Product defects</span></div>
-<div class="kpi"><b>${bugs.length - defects}</b><span>Need triage</span></div>
+${byClass.map(([c, n]) => `<div class="kpi" title="${esc(CLASS_HELP[c])}"><b>${n}</b><span>${c}</span></div>`).join('\n')}
 <div class="kpi"><b class="critical">${count('Critical')}</b><span>Critical</span></div>
 <div class="kpi"><b class="high">${count('High')}</b><span>High</span></div>
 <div class="kpi"><b class="medium">${count('Medium')}</b><span>Medium</span></div>
 <div class="kpi"><b class="low">${count('Low')}</b><span>Low</span></div>
 </div>
+<ul class="sub">${CLASSIFICATIONS.map(c => `<li><b>${c}</b>: ${esc(CLASS_HELP[c])}</li>`).join('')}</ul>
 <table><thead><tr><th>Source</th><th>Bug ID</th><th>Severity</th><th>Class</th><th>Portal</th><th>Title</th></tr></thead><tbody>
 ${bugs.map(b => `<tr><td>CI</td><td><a href="#${esc(b.bugId)}">${esc(b.bugId)}</a></td><td class="${b.severity.toLowerCase()}">${b.severity}</td><td>${b.classification}</td><td>${esc(b.portal)}</td><td>${esc(b.title)}</td></tr>`).join('') || '<tr><td colspan="5">No failures in this run.</td></tr>'}
 ${manual.map(c => `<tr><td>Manual</td><td>MANUAL-${esc(c.tcId.replace(/^TC-/, ''))}</td><td class="${severityFor(c.priority, c.type).toLowerCase()}">${severityFor(c.priority, c.type)}</td><td>Manual test required</td><td>${esc(c.portal)}</td><td>${esc(c.tcId)} ${esc(c.title)} (no automation: test by hand)</td></tr>`).join('')}

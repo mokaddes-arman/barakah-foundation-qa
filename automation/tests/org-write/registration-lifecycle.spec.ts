@@ -3,6 +3,8 @@ import os from 'os';
 import path from 'path';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
+import { account } from '../../src/config/accounts';
+import { ensureApprovedOrg } from '../../src/support/org-accounts';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE, DONOR_STATE } from '../../src/config/paths';
 import { orgPage } from '../../src/support/sessions';
@@ -36,12 +38,10 @@ const load = (): State => (fs.existsSync(STATE_FILE) ? JSON.parse(fs.readFileSyn
 const save = (s: Partial<State>) => fs.writeFileSync(STATE_FILE, JSON.stringify({ ...load(), ...s }));
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });
 
-/** ISO-week parity picks the password case: even weeks test the 12-char lower boundary, odd weeks the 72-byte upper one. */
-const week = Math.ceil(((+new Date() - +new Date(new Date().getFullYear(), 0, 1)) / 86_400_000 + 1) / 7);
-// QA_LONG_PASSWORD=0/1 forces the case. Since 2026-12-07 registration refuses passwords over 72 bytes
-// ("Use at most 72 bytes for the password"), so the long week registers with exactly 72 bytes and TC-OP-01-023
-// checks that every one of them counts and that a 200-char password is refused with that message.
-const LONG_PASSWORD = process.env.QA_LONG_PASSWORD ? process.env.QA_LONG_PASSWORD === '1' : week % 2 === 1;
+// Password boundaries, BOTH on every run (owner rule 2026-12-14: every documented case has a result in every run; until then the
+// two alternated by ISO week, so TC-OP-01-023 had no result on even weeks). The run's new org registers with exactly 12 characters
+// (TC-OP-01-004, lower boundary); TC-OP-01-023 (upper boundary, 72 bytes since 2026-12-07) uses the QA account qa-pw72-org, which
+// is registered once with a 72-byte password and approved (src/support/org-accounts.ts), then reused.
 const XSS_CONTACT = 'QA <img src=x onerror=alert(1)> "><script>alert(1)</script>';
 const legalName = `QA Reg ${STAMP} বারাকাহ এতিমখানা برکت یتیم خانہ`;
 // TC-OP-15-001: the child carries the submission-lifecycle marker so the same teardown safety net retires it.
@@ -158,11 +158,11 @@ async function snapshotBeforeApproval(browser: Browser) {
 }
 
 test.describe('Registration (one new QA org per run)', () => {
-  test(...tc('TC-OP-01-009', `UI registration with a double-click; ${LONG_PASSWORD ? '72-byte' : '12-char'} password; optional fields blank; Unicode legal name; XSS contact name; mass-assignment fields injected into the real request`), async ({ browser }) => {
+  test(...tc('TC-OP-01-009', `UI registration with a double-click; 12-char password; optional fields blank; Unicode legal name; XSS contact name; mass-assignment fields injected into the real request`), async ({ browser }) => {
     test.setTimeout(180_000);
     { const a = await admin(browser); const c = await overviewCounts(a.page); save({ dueBefore: c.due, approvedBefore: c.approved }); await a.ctx.close(); }
     const email = env.ORG_EMAIL.replace(/\+[^@]*@/, `+reg${STAMP}@`);
-    const password = LONG_PASSWORD ? `Qa-Long#${STAMP}`.padEnd(72, 'x') : `QaReg#${STAMP}`.slice(0, 12).padEnd(12, 'z');
+    const password = `QaReg#${STAMP}`.slice(0, 12).padEnd(12, 'z');
     save({ email, password, legal: legalName });
     const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
     const page = await ctx.newPage();
@@ -200,36 +200,41 @@ test.describe('Registration (one new QA org per run)', () => {
     expect(href, 'new org listed in admin').toBeTruthy();
   });
 
-  test(...tc(LONG_PASSWORD ? 'TC-OP-01-023' : 'TC-OP-01-004', LONG_PASSWORD ? '72-byte password this week: sign-in works; the 72nd char counts; a 200-char registration is refused with a clear message' : '12-char password this week (boundary accepted)'), async ({ browser }) => {
-    test.setTimeout(150_000);
+  test(...tc('TC-OP-01-004', '12-char password (lower boundary) on the run\'s new org: registration accepted and sign-in works'), async ({ browser }) => {
     const s = requireOrg();
+    expect(s.password.length, 'registered password is exactly 12 characters').toBe(12);
     const good = await orgSignIn(browser, s.email, s.password);
     expect(good.ok, `sign-in with the registered password: ${good.message}`).toBe(true);
     await good.ctx.close();
-    if (LONG_PASSWORD) {
-      expect(Buffer.byteLength(s.password), 'registered password is exactly 72 bytes').toBe(72);
-      const lastChanged = await orgSignIn(browser, s.email, `${s.password.slice(0, 71)}!`);
-      expect(lastChanged.ok, 'the 72nd byte is ignored (password truncated)').toBe(false);
-      await lastChanged.ctx.close();
-      // Over the limit: refused with a clear message, no 500, nothing created. Name pattern "QA Len <stamp>" is
-      // closed by teardown if the refusal ever stops working.
-      const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
-      const page = await ctx.newPage();
-      const statuses: number[] = [];
-      page.on('response', r => { if (new URL(r.url()).pathname === '/organization/register' && r.request().method() === 'POST') statuses.push(r.status()); });
-      const r = new OrgRegisterPage(page); await r.open();
-      await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
-      await r.fill({ legalName: `QA Len ${STAMP} long password`, email: env.ORG_EMAIL.replace(/\+[^@]*@/, `+len${STAMP}@`), password: `Qa-Long#${'x'.repeat(180)}${STAMP}`.slice(0, 200) });
-      await r.submit.click();
-      const msg = page.getByText(/at most 72 bytes|too long|72 (bytes|characters)/i).first();
-      await expect(msg, 'clear "too long" message for a 200-char password').toBeVisible({ timeout: 30_000 });
-      evidence(`200-char registration: "${(await msg.textContent())?.trim()}"; POST statuses ${statuses.join(',') || 'none (client-side)'}; still on ${new URL(page.url()).pathname}`);
-      expect(new URL(page.url()).pathname).toBe('/organization/register');
-      expect(statuses.filter(x => x >= 500), 'no 500 error').toEqual([]);
-      await ctx.close();
-    } else {
-      expect(s.password.length).toBe(12);
-    }
+  });
+
+  test(...tc('TC-OP-01-023', '72-byte password on the QA boundary org (registered once, reused): sign-in works; the 72nd char counts; a 200-char registration is refused with a clear message'), async ({ browser }) => {
+    test.setTimeout(240_000);
+    const pw72 = account('qa-pw72-org');
+    await ensureApprovedOrg(browser, pw72); // registers + approves it the first time (QA: reason), then just signs in
+    expect(Buffer.byteLength(pw72.password), 'registered password is exactly 72 bytes').toBe(72);
+    const good = await orgSignIn(browser, pw72.email, pw72.password);
+    expect(good.ok, `sign-in with the 72-byte password: ${good.message}`).toBe(true);
+    await good.ctx.close();
+    const lastChanged = await orgSignIn(browser, pw72.email, `${pw72.password.slice(0, 71)}!`);
+    expect(lastChanged.ok, 'the 72nd byte is ignored (password truncated)').toBe(false);
+    await lastChanged.ctx.close();
+    // Over the limit: refused with a clear message, no 500, nothing created. Name pattern "QA Len <stamp>" is
+    // closed by teardown if the refusal ever stops working.
+    const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+    const page = await ctx.newPage();
+    const statuses: number[] = [];
+    page.on('response', r => { if (new URL(r.url()).pathname === '/organization/register' && r.request().method() === 'POST') statuses.push(r.status()); });
+    const r = new OrgRegisterPage(page); await r.open();
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+    await r.fill({ legalName: `QA Len ${STAMP} long password`, email: env.ORG_EMAIL.replace(/\+[^@]*@/, `+len${STAMP}@`), password: `Qa-Long#${'x'.repeat(180)}${STAMP}`.slice(0, 200) });
+    await r.submit.click();
+    const msg = page.getByText(/at most 72 bytes|too long|72 (bytes|characters)/i).first();
+    await expect(msg, 'clear "too long" message for a 200-char password').toBeVisible({ timeout: 30_000 });
+    evidence(`200-char registration: "${(await msg.textContent())?.trim()}"; POST statuses ${statuses.join(',') || 'none (client-side)'}; still on ${new URL(page.url()).pathname}`);
+    expect(new URL(page.url()).pathname).toBe('/organization/register');
+    expect(statuses.filter(x => x >= 500), 'no 500 error').toEqual([]);
+    await ctx.close();
   });
 
   test(...tc('TC-OP-01-008'), async ({ browser }) => {

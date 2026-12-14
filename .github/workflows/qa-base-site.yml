@@ -2,8 +2,9 @@ name: QA Base site (public website)
 
 # One of four portal workflows (qa-base-site, qa-donor-portal, qa-admin-portal, qa-org-portal), all called by main-push.yml
 # at the same moment and run IN PARALLEL, one per portal, to finish the whole suite sooner. Inside this workflow the jobs run one after another
-# (they share the QA accounts): one job per test-case type, then this portal's record-creating flows, then its lockout checks last
-# (they lock QA accounts for ~15 min on purpose: when called by main-push.yml the lockout stage is skipped here and runs after ALL four portals). A red job never stops the next one; a cancelled run does.
+# (they share the QA accounts): one job per test-case type, then this portal's record-creating flows. A red job never stops the next one; a cancelled run does.
+# Lockout checks are NOT here: they lock QA accounts for ~15 min, so main-push.yml runs them after ALL four portals (qa-lockout.yml; start that
+# workflow by hand to run one portal's lockout checks). Until 2026-12-14 a lockout job lived here and always showed as "skipped" under main-push.
 # Every job delivers its OWN report: SCREENSHOTS OF FAILED CASES ONLY (artifact qa-base-<type>-screenshots-N; if the storage quota blocks the upload the
 # screenshots go to the git branch qa-report-parts instead).
 # Manual start: pick one group in "group" to run only that job (default: all).
@@ -14,16 +15,12 @@ on:
       group:
         type: string
         default: 'all'
-      skip_lockout:
-        description: '"yes" when main-push.yml runs the lockout stage itself, after all four portals'
-        type: string
-        default: ''
   workflow_dispatch:
     inputs:
       group:
         description: 'Which group to run'
         type: choice
-        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, write-email-contact, lockout]
+        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, write-email-contact]
         default: all
 
 # Per portal, so the four portals never wait for each other. A new run waits for the running one of the SAME portal.
@@ -32,7 +29,6 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  actions: read # the lockout job looks at the other portal runs
   contents: write # only to save screenshots to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
@@ -174,13 +170,4 @@ jobs:
       name: email-contact
       files: 'weekly/email-flows weekly/contact weekly/chat weekly/load-smoke'
       timeout: 60
-    secrets: inherit
-
-  lockout:
-    needs: w-email-contact
-    if: ${{ !cancelled() && inputs.skip_lockout != 'yes' && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'lockout') }}
-    uses: ./.github/workflows/qa-lockout.yml
-    with:
-      portal: base
-      grep: 'TC-BS-'
     secrets: inherit

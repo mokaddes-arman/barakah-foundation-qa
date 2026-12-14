@@ -167,15 +167,30 @@ async function pollGone(request: APIRequestContext, sp: string, since: number, m
 }
 
 /** Submits the new-profile form and waits for one more row. */
-async function submitChild(page: Page, c: OrgChildrenPage) {
-  const rows = page.locator('main table tbody tr');
-  // The table is capped (92 rows), so the row count stops growing once it is full: detect the new submission by content,
-  // i.e. a row text that was not in the list before the submit.
-  const snapshot = async () => new Set((await rows.allInnerTexts()).map(squash));
-  const before = await snapshot();
-  await c.submitForReview.click();
-  await expect.poll(async () => { await page.reload(); return [...(await snapshot())].filter(r => !before.has(r)).length; },
-    { timeout: 60_000, intervals: [3000], message: 'a new submission row appears in the org list' }).toBeGreaterThan(0);
+/**
+ * Fills (via `fill`) and submits the new-profile form until the org list shows a row with `fileName` (the consent file name is
+ * unique per child and run, so a row is never mistaken for another and a retry never duplicates a slow success). Up to 3 tries,
+ * 30/60 s apart; the site's own message is kept as evidence and named in the failure (run 49191559214: s5 never appeared and the
+ * old row-count check said only "Received 0").
+ */
+async function submitChild(page: Page, c: OrgChildrenPage, fileName: string, fill: () => Promise<void>) {
+  const listed = async () => (await page.locator('main table tbody tr', { hasText: fileName }).count()) > 0;
+  let said = '';
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await c.open(); await settle(page);
+    if (await listed()) return; // an earlier try did go through
+    await fill();
+    await c.submitForReview.click();
+    await page.waitForTimeout(3000);
+    said = squash((await page.locator('main [role="alert"], main [aria-live], main form').allInnerTexts().catch(() => [])).join(' '))
+      .match(/[^.]*\b(too many|try again|wait|limit|error|could not|failed|required|invalid|please)\b[^.]*\.?/i)?.[0]?.slice(0, 200) || said;
+    const ok = await expect.poll(async () => { await page.reload(); await settle(page); return listed(); },
+      { timeout: 45_000, intervals: [3000] }).toBe(true).then(() => true, () => false);
+    if (ok) return;
+    evidence(`submit try ${attempt} for ${fileName}: no row yet; site said: ${said || 'nothing visible'}`);
+    if (attempt < 3) await page.waitForTimeout(attempt * 30_000);
+  }
+  throw new Error(`the new submission (${fileName}) never appeared in the org list after 3 tries; site said: ${said || 'nothing visible'}`);
 }
 /** A returned profile's card in the org portal (the reason text sits next to the form, not in it). */
 function returnedCard(page: Page, text: string): Locator {
@@ -219,19 +234,20 @@ test.describe('AP-06 / OP-05 Child submission lifecycle (weekly, QA TEST PROFILE
     const jpeg = await gpsJpeg(page);
     for (const k of KEYS) {
       if (done[k]?.href) continue; // rerun of the same run: already submitted
-      await c.open(); await settle(page);
-      await c.fillValid({ consent: pdf(`QA consent ${MARK} ${k}`, `lifecycle-${STAMP}-${k}-consent.pdf`) }, story(k));
-      await c.field('program').selectOption({ label: CHILDREN[k].program });
-      if (k === 's1') {
-        await c.field('fullLegalName').fill(PRIVATE_NAME);
-        await c.field('guardianInfo').fill(PRIVATE_GUARDIAN);
-        await c.field('dateOfBirth').fill(PRIVATE_DOB);
-        await c.field('photo').setInputFiles({ name: `lifecycle-${STAMP}-s1.png`, mimeType: 'image/png', buffer: png().buffer });
-      }
-      if (k === 's2') {
-        await c.field('photo').setInputFiles({ name: `lifecycle-${STAMP}-gps.jpg`, mimeType: 'image/jpeg', buffer: jpeg });
-      }
-      await submitChild(page, c);
+      const consentName = `lifecycle-${STAMP}-${k}-consent.pdf`;
+      await submitChild(page, c, consentName, async () => {
+        await c.fillValid({ consent: pdf(`QA consent ${MARK} ${k}`, consentName) }, story(k));
+        await c.field('program').selectOption({ label: CHILDREN[k].program });
+        if (k === 's1') {
+          await c.field('fullLegalName').fill(PRIVATE_NAME);
+          await c.field('guardianInfo').fill(PRIVATE_GUARDIAN);
+          await c.field('dateOfBirth').fill(PRIVATE_DOB);
+          await c.field('photo').setInputFiles({ name: `lifecycle-${STAMP}-s1.png`, mimeType: 'image/png', buffer: png().buffer });
+        }
+        if (k === 's2') {
+          await c.field('photo').setInputFiles({ name: `lifecycle-${STAMP}-gps.jpg`, mimeType: 'image/jpeg', buffer: jpeg });
+        }
+      });
     }
     await page.context().close();
 

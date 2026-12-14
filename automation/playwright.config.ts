@@ -46,7 +46,8 @@ export default defineConfig({
     { name: 'setup', testMatch: /auth\.setup\.ts/ },
     // Creates the extra QA accounts (src/config/accounts.ts) once, idempotently, so no case has to skip for lack of data.
     { name: 'provision', testMatch: /provision\.setup\.ts/, dependencies: ['setup'] },
-    { name: 'public', testDir: './tests/public' },
+    // public: a few cases cross-check the admin ledger (TC-AP-04-003/009, TC-BS-05-047, TC-BS-06-011), so the admin session is set up first.
+    { name: 'public', testDir: './tests/public', dependencies: ['setup'] },
     { name: 'api', testDir: './tests/api' },
     // Donor portal: auth pages logged out (donor), signed-in pages with the verified QA donor (donor-portal).
     { name: 'donor', testDir: './tests/donor', testIgnore: /donor-portal\.spec\.ts$/ },

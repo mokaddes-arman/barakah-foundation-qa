@@ -62,7 +62,11 @@ export class DonatePage extends PublicPage {
   /** Radios are visually hidden (sr-only); users click the card label. */
   async selectCause(name: string) { await this.page.locator('label', { has: this.cause(name) }).click(); }
   frequency(name: 'One-Time' | 'Monthly' | 'Quarterly' | 'Annual'): Locator { return this.page.getByRole('button', { name, exact: true }); }
-  amount(n: number): Locator { return this.page.getByRole('button', { name: `$${n}`, exact: true }); }
+  /** Preset amount button. The site labels thousands with a comma ("$1,000" since 2026-12-14; "$1000" before), so both match. */
+  amount(n: number): Locator {
+    const label = String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',?');
+    return this.page.getByRole('button', { name: new RegExp(`^\\$${label}$`) });
+  }
   async summaryText(): Promise<string> { return (await this.summary.innerText()).replace(/\s+/g, ' '); }
   async causeLabels(): Promise<string[]> {
     return this.causeRadios().evaluateAll(rs => rs.map(r => {

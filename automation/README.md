@@ -41,13 +41,24 @@ OPEN_DASHBOARD=0 npm test                      # don't open the browser at the e
 
 ## How results are counted
 
-- **Passed / Failed / Skipped** are the final outcome after retries (`retries: 1`). **Flaky** means it failed once, then passed on retry. Flaky tests count as passed in the pass rate but are listed separately and are **not** filed as bugs.
-- **Pass rate** = (passed + flaky) ÷ executed. Skipped tests aren't counted.
-- **Skipped** always carries a reason, e.g. "Not applicable: 1 published profile exists" or "Blocked: authentication setup failed".
-- **Bugs:** every failed test becomes `BUG-<area>-<module>-<nnn>`. The ID is stable across runs, so the same bug keeps the same ID.
-  - **Product defect:** an assertion about the documented expected result failed.
-  - **Needs triage:** the test couldn't finish (timeout, missing element, network), or a **Performance** budget was missed. Live-site timings vary between runs, so file a performance bug only when it repeats. Check whether the site or the test is at fault before filing.
+- Owner rules (2026-12-14): **no retries, no skips, nothing silently not run.** A test that cannot run (an earlier case failed, its data or session is missing, its setup/provision dependency failed) **fails with the reason** (`failIf()` in `src/utils/blocked.ts`; the reporter also turns a test with no result into a failure). So every result is Passed or Failed.
+- **Pass rate** = passed ÷ executed.
+- **Bugs:** every failed test becomes `BUG-<area>-<module>-<nnn>`. The ID is stable across runs, so the same bug keeps the same ID. Each bug gets exactly **one class** (`classify()` in `reporters/lib/model.ts`; the merge step re-applies it to every job's bugs). There is no "Needs triage" bucket any more:
+  - **Product defect:** the site did not meet the documented expected result (an assertion, a performance budget, or a check the test made itself). File it for the developers.
+  - **Blocked by another failure:** the case needed state from an earlier case or setup step that failed. The bug names the root bug (`Blocked by BUG-…`); fixing that one fixes this one.
+  - **Precondition not met:** staging lacks the data or state the case needs, or the feature it checks does not exist ("Not applicable", "Not supported", "No paid gift on the QA donor"). Fix the QA data or confirm the case with the owner.
+  - **Test automation issue:** the test could not drive the page (timeout, missing element, script error) or no CI job reported the case. The automation must be updated.
+  - **Environment issue:** network, DNS or a third-party outage. Re-run.
   - **Severity:** P1 + Security/API → Critical · P1 → High · P2 → Medium · P3 → Low.
+
+## CI (GitHub Actions)
+
+One workflow starts on every push to main: `main-push.yml` = `session` (site, required secrets, `scripts/check-catalog.cjs`) > the four portal workflows in parallel (`qa-base-site|donor-portal|admin-portal|org-portal.yml`; inside each, one job per test type, then the write flows, each job uploading its own report with screenshots of failed cases) > the four lockout jobs one after another (`qa-lockout.yml`, only after ALL portals) > `bug report` (merges every job's report, then **emails a bugs-only report**, no screenshots, to `BUG_REPORT_TO`). No job is skipped in a push run.
+
+- **Secrets.** The workflows rebuild `.env` from ALL repository secrets, so every `.env` key needs a matching secret (set them with `gh secret set NAME --repo <owner>/<repo>`, value on stdin). Mail: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`. Recipients: repository variable `BUG_REPORT_TO` (comma-separated; default in `main-push.yml`). Try a mail locally with `node scripts/send-bug-report.cjs <mergedReportDir> --dry` (writes a preview, sends nothing).
+- **New QA accounts → secrets.** When a run creates a QA account (fresh org, extra verified donor via the QA Gmail over IMAP, boundary org …), `recordNewAccount()` writes `new-qa-accounts/<tag>.json`, and the job step "Save new QA accounts as repository secrets" (`scripts/store-account-secrets.cjs`) stores `QA_<TAG>_EMAIL` / `QA_<TAG>_PASSWORD`. A stored secret wins over the derived value (`src/config/accounts.ts`). GITHUB_TOKEN cannot write secrets, so this needs the repository secret **`QA_SECRETS_TOKEN`**: a fine-grained personal access token for this repository only, permission "Secrets: Read and write". Without it the credentials go to the private `qa-new-accounts-*` artifact (7 days) instead.
+- **Carry-over files** (1-hour-old email links, donor-payments refunds still owed) live in `QA_CARRY_DIR` (default: the temp folder). The write-flow jobs keep `automation/.carry` between runs with `actions/cache`.
+- **Report fallback.** When the artifact quota blocks an upload, the part goes to branch `qa-report-parts` under `run-<run id>/` (the run id, not the run number, which restarts per workflow and once mixed a Dec-13 report into a Dec-14 merge).
 
 ## Layout
 

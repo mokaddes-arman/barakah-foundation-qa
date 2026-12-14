@@ -115,8 +115,17 @@ jobs:
         working-directory: .
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN: ${{ github.run_number }}
+          RUN: ${{ github.run_id }} # unique per run (run_number restarts per workflow, which mixed old reports into the merge)
         run: bash automation/scripts/ci-report-branch.sh push automation/shots qa-${{ inputs.portal }}-${{ inputs.tag }}-screenshots-${{ github.run_number }}
+
+      # Accounts this job CREATED (new-qa-accounts/*.json) become repository secrets QA_<TAG>_EMAIL / QA_<TAG>_PASSWORD (owner request
+      # 2026-12-14). Needs the QA_SECRETS_TOKEN secret (GITHUB_TOKEN cannot write secrets); without it the files go to the artifact below.
+      - name: Save new QA accounts as repository secrets
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.QA_SECRETS_TOKEN }}
+        run: node scripts/store-account-secrets.cjs
 
       - name: Upload new QA account credentials (private artifact, 7 days; delete after updating the secrets)
         if: always()

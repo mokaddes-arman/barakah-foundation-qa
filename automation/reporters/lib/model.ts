@@ -52,7 +52,11 @@ export interface BugRow {
   priority: string;
   portal: string;
   module: string;
-  classification: 'Product defect' | 'Needs triage';
+  classification: Classification;
+  /** Blocked bugs: the bug whose failure blocked this case (e.g. BUG-DP-13-009), when it can be identified. */
+  rootCause?: string;
+  /** One line: why this classification (what the classifier matched). */
+  triage?: string;
   preconditions: string;
   steps: string;
   expected: string;
@@ -62,6 +66,54 @@ export interface BugRow {
   location: string;
   environment: string;
   status: 'New';
+}
+
+/**
+ * Every failed case gets ONE definite class and owner (owner rule 2026-12-14: no "Needs triage" bucket).
+ *   Product defect            the site broke a documented expectation (assertion, budget, or a check the test made itself) -> developers
+ *   Blocked by another failure the case needed data/state from an earlier case that failed (rootCause names that bug) -> fix the root bug
+ *   Precondition not met      staging lacks the data/state the case needs, or the feature it checks does not exist (yet) -> QA data / owner
+ *   Test automation issue     the test itself could not drive the page (timeout, missing element, script error) -> QA automation
+ *   Environment issue         network / DNS / site unreachable / third-party outage -> re-run; infra
+ */
+export type Classification = 'Product defect' | 'Blocked by another failure' | 'Precondition not met' | 'Test automation issue' | 'Environment issue';
+export const CLASSIFICATIONS: Classification[] = ['Product defect', 'Blocked by another failure', 'Precondition not met', 'Test automation issue', 'Environment issue'];
+export const CLASS_HELP: Record<Classification, string> = {
+  'Product defect': 'the site did not meet the documented expected result (assertion, budget or a check the test made itself). File for the developers.',
+  'Blocked by another failure': 'the case needs data or state from an earlier case that failed; it fixes itself when the root bug (named in the bug) is fixed.',
+  'Precondition not met': 'staging does not have the data or state the case needs, or the feature it checks does not exist; fix the QA data or confirm the case with the owner.',
+  'Test automation issue': 'the test could not drive the page (timeout, missing element, script error); the automation must be updated.',
+  'Environment issue': 'network, DNS or a third-party service failed; re-run.',
+};
+
+const BLOCKED = /did not (run|pay|refund|record|click|create)|was not (recorded|refunded|paid|retired|created)|created no |no subscription|needs \S+ from an earlier test|from an earlier (test|case)|earlier case failed|Blocked:|setup failed|provision|not signed in|no stored (admin|org|donor) session|session not available|storage state|did not finish|no result from any job|the run stopped/i;
+const AUTOMATION = /TypeError|ReferenceError|SyntaxError|Cannot read prop|is not a function|ENOENT|EACCES|strict mode violation|Target (page|context|browser)[^\n]* (has been )?closed|Stripe did not react|locator\.|waiting for (locator|getBy|selector)|Timeout \d+ms exceeded|page\.waitForURL|Test timeout/i;
+const ENVIRONMENT = /net::ERR|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|503 Service|502 Bad Gateway/i;
+
+/** The one class of a failed result, and the reason in a few words. */
+export function classify(r: Pick<ResultRow, 'error' | 'failureKind' | 'type' | 'status' | 'tcId'>): { classification: Classification; triage: string } {
+  const msg = (r.error || '').replace(/\u001b\[[0-9;]*m/g, '');
+  const notRun = /^(Error: )?Not run \(counts as failed\)|^Case not confirmed|^Not run:|no result from any job/i.test(msg) || r.status === 'Not run' || r.status === 'Skipped';
+  if (notRun) {
+    if (BLOCKED.test(msg) || !msg.trim()) return { classification: 'Blocked by another failure', triage: 'it needs state from a case or setup step that failed earlier' };
+    return { classification: 'Precondition not met', triage: 'staging lacks the data/feature the case needs' };
+  }
+  if (r.failureKind === 'Assertion') return { classification: 'Product defect', triage: r.type === 'Performance' ? 'performance budget missed' : 'assertion on the documented expected result failed' };
+  if (ENVIRONMENT.test(msg) || r.failureKind === 'Navigation / network') return { classification: 'Environment issue', triage: 'network or third-party failure' };
+  if (AUTOMATION.test(msg) || r.failureKind === 'Timeout / element') return { classification: 'Test automation issue', triage: 'the test could not drive the page (timeout / element / script error)' };
+  // A plain Error thrown by the test itself ("no POST ... was made", "TTFB over 800 ms") is a check the test made on the site.
+  return { classification: 'Product defect', triage: r.type === 'Performance' ? 'performance budget missed' : 'a check made by the test failed' };
+}
+
+/** Bug id of the case that blocked this one: a TC id named in the message, else the first non-blocked failure in the same spec file. */
+export function rootCauseOf(r: Pick<ResultRow, 'error' | 'location' | 'tcId'>, all: ResultRow[]): string | undefined {
+  const named = (r.error || '').match(/TC-(BS|DP|AP|OP)-\d{2}-\d{3}/g)?.find(id => id !== r.tcId);
+  if (named) return `BUG-${named.replace(/^TC-/, '')}`;
+  const file = (r.location || '').replace(/:\d+$/, '');
+  if (!file) return undefined;
+  const first = all.filter(x => x.status === 'Failed' && x.location.replace(/:\d+$/, '') === file && x.tcId !== r.tcId)
+    .find(x => classify(x).classification !== 'Blocked by another failure' && classify(x).classification !== 'Precondition not met');
+  return first ? `BUG-${first.tcId.replace(/^TC-/, '')}` : undefined;
 }
 
 export interface CoverageRow {

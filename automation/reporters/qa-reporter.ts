@@ -6,7 +6,7 @@ import type { FullConfig, FullResult, Reporter, Suite, TestCase } from '@playwri
 import { loadCatalog, TC_ID_RE } from '../src/utils/catalog';
 import { secretValues } from '../src/config/env';
 import { REPORTS_DIR } from '../src/config/paths';
-import { BugRow, CoverageRow, ReportData, ResultRow, RunInfo, Status, severityFor, summarizeError, totalsOf } from './lib/model';
+import { BugRow, CoverageRow, ReportData, ResultRow, RunInfo, Status, classify, rootCauseOf, severityFor, summarizeError, totalsOf } from './lib/model';
 import { writeExcel } from './lib/excel';
 import { writeBugReports } from './lib/bugs';
 import { writeDashboard } from './lib/dashboard';
@@ -50,21 +50,26 @@ export default class QaReporter implements Reporter {
     const setupErrors: string[] = [];
     let skippedAsFailed = 0;
 
+    // Setup / provision first, so a test that never ran can name the setup step that blocked it.
     for (const test of this.suite.allTests()) {
       const project = test.parent.project()?.name || '';
       const last = test.results[test.results.length - 1];
-      if (project === 'setup' || project === 'provision') {
-        if (last && last.status !== 'passed' && last.status !== 'skipped') {
-          setupErrors.push(`${test.title}: ${scrub((last.error?.message || last.status).split('\n')[0])}`);
-        }
-        continue;
+      if ((project === 'setup' || project === 'provision') && last && last.status !== 'passed' && last.status !== 'skipped') {
+        setupErrors.push(`${test.title}: ${scrub((last.error?.message || last.status).split('\n')[0])}`);
       }
+    }
+    for (const test of this.suite.allTests()) {
+      const project = test.parent.project()?.name || '';
+      const last = test.results[test.results.length - 1];
+      if (project === 'setup' || project === 'provision') continue;
       const tcId = (test.annotations.find(a => a.type === 'tc')?.description) || test.title.match(TC_ID_RE)?.[0] || '';
       const covers = test.annotations.filter(a => a.type === 'covers').map(a => a.description || '');
       const doc = catalog.get(tcId);
       const outcome = test.outcome();
       let status: Status;
-      if (!last) status = 'Not run';
+      // Owner rule 2026-12-14: nothing may silently not run. A test with no result at all (its setup/provision dependency
+      // failed, or the run stopped before it) is a failure with the reason.
+      if (!last) { status = 'Failed'; skippedAsFailed++; }
       else if (outcome === 'skipped') { status = 'Failed'; skippedAsFailed++; } // owner rule 2026-12-14: no skips; an unconfirmed case is a failure
       else if (outcome === 'flaky') status = 'Flaky';
       else if (outcome === 'unexpected') status = 'Failed';
@@ -72,7 +77,8 @@ export default class QaReporter implements Reporter {
 
       const skipNote0 = test.annotations.find(a => a.type === 'skip' || a.type === 'fixme')?.description || (last?.annotations || []).find(a => a.type === 'skip')?.description;
       const failed = test.results.find(r => r.status === 'failed' || r.status === 'timedOut') && status === 'Failed' && outcome !== 'skipped' ? last : undefined;
-      const message = outcome === 'skipped' && status === 'Failed' ? scrub(`Case not confirmed (it was skipped, which counts as a failure): ${skipNote0 || 'no reason given'}`)
+      const message = !last ? scrub(`Not run (counts as failed): ${setupErrors.length ? `Blocked: setup failed (${setupErrors[0].slice(0, 300)})` : 'Blocked: its setup/provision dependency failed or the run stopped before it'}`)
+        : outcome === 'skipped' && status === 'Failed' ? scrub(`Case not confirmed (it was skipped, which counts as a failure): ${skipNote0 || 'no reason given'}`)
         : failed ? scrub([failed.error?.message, ...(failed.errors || []).slice(1).map(e => e.message)].filter(Boolean).join('\n')) : '';
       let screenshot: string | undefined;
       let trace: string | undefined;
@@ -108,7 +114,7 @@ export default class QaReporter implements Reporter {
         status,
         durationMs: test.results.reduce((s, r) => s + r.duration, 0),
         retries: Math.max(0, test.results.length - 1),
-        failureKind: failed ? kindOf(message, failed.status) : outcome === 'skipped' ? kindOf('', 'skipped') : '',
+        failureKind: failed ? kindOf(message, failed.status) : (outcome === 'skipped' || !last) ? kindOf('', 'skipped') : '',
         summary: summarizeError(message),
         error: message,
         location: `${path.relative(this.config.rootDir, test.location.file).split(path.sep).join('/')}:${test.location.line}`,
@@ -147,8 +153,7 @@ export default class QaReporter implements Reporter {
       priority: r.priority,
       portal: r.portal,
       module: `${r.moduleId} ${r.moduleName}`.trim(),
-      // Timing budgets on a live site vary between runs, so a single miss needs triage, not an automatic defect.
-      classification: r.failureKind === 'Assertion' && r.type !== 'Performance' ? 'Product defect' : 'Needs triage',
+      ...(() => { const c = classify(r); return { classification: c.classification, triage: c.triage, rootCause: c.classification === 'Blocked by another failure' ? rootCauseOf(r, results) : undefined }; })(),
       preconditions: r.preconditions,
       steps: r.steps,
       expected: r.expected,
@@ -162,7 +167,7 @@ export default class QaReporter implements Reporter {
     for (const e of setupErrors) {
       bugs.unshift({
         bugId: 'BUG-SETUP', tcId: '(setup)', title: `Authentication setup failed: ${e}`.slice(0, 180), severity: 'Critical',
-        priority: 'P1', portal: 'All signed-in portals', module: 'Test setup', classification: 'Needs triage', preconditions: '',
+        priority: 'P1', portal: 'All signed-in portals', module: 'Test setup', classification: /net::ERR|ECONN|ENOTFOUND/.test(e) ? 'Environment issue' : 'Test automation issue', preconditions: '',
         steps: 'Run the suite; the setup project signs in to admin and the QA organization.', expected: 'Sign-in succeeds',
         actual: e, location: 'tests/setup/auth.setup.ts', environment: run.baseUrl, status: 'New',
       });

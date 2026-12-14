@@ -5,7 +5,7 @@ import path from 'path';
 import type { Browser, BrowserContext, Page, Request } from '@playwright/test';
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
-import { ADMIN_STATE, DONOR_STATE } from '../../src/config/paths';
+import { ADMIN_STATE, CARRY_DIR, DONOR_STATE } from '../../src/config/paths';
 import { DonorForgotPasswordPage, DonorLoginPage, DonorRegisterPage } from '../../src/pages/donor/DonorPages';
 import { OrgForgotPasswordPage, OrgLoginPage, OrgRegisterPage } from '../../src/pages/org/OrgPages';
 import {
@@ -34,7 +34,7 @@ const STAMP = RUN.replace(/\D/g, '').slice(0, 12);
 const SHORT = STAMP.slice(-8);
 const MARK = `[weekly-${STAMP}]`;
 const STATE_FILE = path.join(os.tmpdir(), `barakah-email-flows-${RUN}.json`);
-const CARRY_FILE = path.join(os.tmpdir(), 'barakah-email-flows-carry.json');
+const CARRY_FILE = path.join(CARRY_DIR, 'barakah-email-flows-carry.json'); // kept between CI runs (QA_CARRY_DIR + actions/cache)
 const SITE = new URL(env.BASE_URL);
 const NOREPLY = /noreply@barakahfoundationusa\.com/i;
 

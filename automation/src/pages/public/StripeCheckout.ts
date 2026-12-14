@@ -48,14 +48,35 @@ export class StripeCheckout {
     await f.locator('#billingAddress-localityInput').fill('New York');
     await f.locator('#billingAddress-administrativeAreaInput').selectOption('NY');
     await f.locator('#billingAddress-postalCodeInput').fill('10001');
+    // Since 2026-12-14 Checkout pre-ticks Link's "Save my information for faster checkout", which makes a mobile number required
+    // ("Your phone number is incomplete"), so Pay never went through. A guest donor does not opt in to Link: untick it.
+    await this.declineLink(f);
     await this.page.waitForTimeout(1000); // let Stripe validate the fields, as a person would pause
     const payBtn = f.getByRole('button', { name: /^(Pay|Subscribe|Donate)$/ });
     await payBtn.click();
-    if (await this.outcome(30_000)) return;
+    let first = await this.outcome(30_000);
+    if (first === 'error' && /phone number/i.test(await this.paymentError(2_000))) { // Link re-ticked itself: untick and pay again
+      await this.declineLink(f);
+      await payBtn.click();
+      first = await this.outcome(30_000);
+    }
+    if (first) return;
     // Nothing happened (no redirect, error or challenge): click once more, like a person would.
     await payBtn.click().catch(() => undefined);
     if (await this.outcome(60_000)) return;
     throw new Error('Stripe did not react to Pay (no redirect, error or 3-D Secure): not retried further');
+  }
+  /** Unticks Link's "Save my information for faster checkout" wherever Checkout renders it (payment frame or page). */
+  private async declineLink(f: Frame): Promise<void> {
+    const name = /save my (information|info)|faster checkout/i;
+    for (const scope of [f, ...this.page.frames().filter(x => x !== f)]) {
+      const box = scope.getByRole('checkbox', { name }).first();
+      if (!(await box.count().catch(() => 0))) continue;
+      if (await box.isChecked().catch(() => false)) {
+        await box.uncheck({ timeout: 5_000 }).catch(async () => { await scope.getByText(name).first().click({ timeout: 5_000 }).catch(() => undefined); });
+      }
+      return;
+    }
   }
   /** Waits for a visible result of Pay. Throws if Stripe shows a CAPTCHA (never solved or bypassed). */
   private async outcome(ms: number): Promise<'left' | 'error' | '3ds' | null> {

@@ -17,7 +17,9 @@ import { failIf } from '../../src/utils/blocked';
  * The password case runs LAST: changing the password signs out every other session, DONOR_STATE included, so it
  * re-saves DONOR_STATE afterwards. Never print the donor email or password.
  */
-test.describe.configure({ mode: 'serial', timeout: 300_000 });
+// Ordered (one worker, fullyParallel off in the org-write project) but NOT serial: every case restores its own changes, so one
+// failure must not skip the cases after it (owner rule 2026-12-14: no skipped cases; run 49191559214 lost 5 cases to a serial skip).
+test.describe.configure({ mode: 'default', timeout: 300_000 });
 
 const STAMP = (process.env.QA_RUN_ID || 'local').replace(/\D/g, '').slice(0, 12);
 const MARK = `[weekly-${STAMP}]`;
@@ -325,7 +327,7 @@ test.describe('Donor portal writes (QA donor, restored)', () => {
     }
   });
 
-  // After the password case on purpose: the file is serial, so a failure here skips nothing, and DONOR_STATE was re-saved.
+  // After the password case on purpose: DONOR_STATE was re-saved by then.
   test(...tc('TC-DP-05-006', 'one QA probe ticket, staff replies until the bell counts 9 then 10+ unread; badge text read at each step; thread read and ticket resolved in-test'), async ({ browser }) => {
     test.setTimeout(600_000);
     const d = await donor(browser); const a = await admin(browser);

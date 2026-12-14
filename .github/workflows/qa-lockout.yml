@@ -1,7 +1,8 @@
 name: QA lockout and rate limits
 
 # Lockout / rate-limit checks of ONE portal (picked by test-case ID prefix). They lock QA accounts on purpose (~15 min) and wait out
-# the cool-downs. Reusable: called by qa-<portal>.yml. Report = screenshots of failed cases only.
+# the cool-downs. Called by main-push.yml four times, one after another, after ALL four portal workflows finished (so no other job
+# uses the QA accounts meanwhile). Start it by hand to check one portal. Report = screenshots of failed cases only.
 # If the artifact upload is blocked by the storage quota, the screenshots go to the git branch qa-report-parts instead.
 on:
   workflow_call:
@@ -13,19 +14,25 @@ on:
         description: 'Regex of the test-case IDs of this portal, e.g. "TC-AP-01-"'
         type: string
         required: true
-      wait:
-        description: '"no" when the caller (main-push.yml) already orders the lockout stage after every portal'
+  workflow_dispatch:
+    inputs:
+      portal:
+        description: 'Portal (run only while no other QA workflow is running: it locks the QA accounts)'
+        type: choice
+        options: [base, donor, admin, org]
+        default: admin
+      grep:
+        description: 'Test-case ID prefix (TC-BS- base, TC-DP- donor, TC-AP- admin, TC-OP- org)'
         type: string
-        default: 'yes'
+        default: 'TC-AP-'
 
 permissions:
-  contents: write
-  actions: read # to see whether the other portal workers have finished (ci-wait-for-other-portals.sh)
+  contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
   security:
     runs-on: ubuntu-latest
-    timeout-minutes: 500 # up to 7 h waiting for the other portals, then the checks (~60 min)
+    timeout-minutes: 90 # the checks wait out ~15 min cool-downs (~20-60 min)
     defaults:
       run:
         working-directory: automation
@@ -36,14 +43,6 @@ jobs:
       QA_PORTAL: ${{ inputs.portal }}
     steps:
       - uses: actions/checkout@v4
-
-      # Lockout runs only after ALL portal workers finished everything else (the accounts they share must not be locked meanwhile).
-      - name: Wait for the other portal workers
-        if: ${{ inputs.wait != 'no' }}
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash automation/scripts/ci-wait-for-other-portals.sh
 
       - name: Write .env from repository secrets
         working-directory: .
@@ -104,8 +103,27 @@ jobs:
         working-directory: .
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN: ${{ github.run_number }}
+          RUN: ${{ github.run_id }} # unique per run (run_number restarts per workflow, which mixed old reports into the merge)
         run: bash automation/scripts/ci-report-branch.sh push automation/shots qa-${{ inputs.portal }}-lockout-screenshots-${{ github.run_number }}
+
+      # Accounts this job CREATED (new-qa-accounts/*.json) become repository secrets QA_<TAG>_EMAIL / QA_<TAG>_PASSWORD (owner request
+      # 2026-12-14). Needs the QA_SECRETS_TOKEN secret (GITHUB_TOKEN cannot write secrets); without it the files go to the artifact below.
+      - name: Save new QA accounts as repository secrets
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.QA_SECRETS_TOKEN }}
+        run: node scripts/store-account-secrets.cjs
+
+      - name: Upload new QA account credentials (private artifact, 7 days; only when they could not be saved as secrets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: qa-new-accounts-${{ inputs.portal }}-lockout-${{ github.run_number }}
+          path: automation/new-qa-accounts/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Remove .env and sessions
         if: always()
