@@ -2,6 +2,7 @@ import { request as pwRequest, type Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ORG_STATE } from '../../src/config/paths';
+import { failIf } from '../../src/utils/blocked';
 import {
   AdminLoginPage, AdminPage, adminSession, AuditTrailPage, ContentEditPage, DistributionsPage, DonationsPage, fundBalances, money, RecipientsPage, type LedgerRow,
 } from '../../src/pages/admin/AdminPages';
@@ -127,7 +128,7 @@ test.describe('AP admin read-only extras', () => {
     const r = new RecipientsPage(page); await r.open();
     await page.goto((await r.detailHrefFor(env.ORG_LEGAL_NAME))!);
     const doc = await page.locator('main a[href*="/documents/"]').first().getAttribute('href');
-    test.skip(!doc, 'QA Org A has no documents');
+    failIf(!doc, 'QA Org A has no documents');
     for (const key of ['QA_ROLE_FINANCE_USER', 'QA_ROLE_CONTENT_USER']) {
       const s = await adminSession(browser, env.get(key), env.QA_ROLE_PASSWORD);
       const res = await s.context.request.get(doc!, { maxRedirects: 0 });

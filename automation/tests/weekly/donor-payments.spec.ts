@@ -10,6 +10,7 @@ import { DonatePage } from '../../src/pages/public/PublicPages';
 import { AdminPage, DonationsPage, RefundForm, clickAndSave, deactivateProbeSponsorships, donationDetail, fundBalances, money, type DonationDetail } from '../../src/pages/admin/AdminPages';
 import { hasStripeSandbox, stripe, type StripeInvoice } from '../../src/utils/stripe';
 import { hasMailbox, searchMail } from '../../src/utils/mail';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY, Stripe SANDBOX gifts as the QA donor (owner decision 2026-12-09, NOTES Section 10): every gift this file pays
@@ -53,7 +54,7 @@ async function donorCtx(browser: Browser): Promise<{ ctx: BrowserContext; page: 
   const ctx = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
   const page = await ctx.newPage();
   await page.goto('/portal'); await page.waitForLoadState('load');
-  test.skip(/\/portal\/login/.test(page.url()), 'Blocked: the QA donor session from setup is not signed in');
+  failIf(/\/portal\/login/.test(page.url()), 'Blocked: the QA donor session from setup is not signed in');
   return { ctx, page };
 }
 async function guestCtx(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
@@ -181,7 +182,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-DP-07-006', 'the run\'s $1 Zakat gift (doc: $100): receipt shows the full $1.00, not the net credited amount'), async ({ browser }) => {
     const z = gift('zakat');
-    test.skip(!z || flag('zakatSettled') !== '1', 'Blocked: the Zakat gift was not paid or not recorded (TC-DP-06-007)');
+    failIf(!z || flag('zakatSettled') !== '1', 'Blocked: the Zakat gift was not paid or not recorded (TC-DP-06-007)');
     const a = await adminCtx(browser);
     const d = (await donationDetail(a.page, z!.dn))!;
     const { ctx, page } = await donorCtx(browser);
@@ -196,7 +197,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-DP-13-004', 'admin full refund of the run\'s Zakat gift: portal Refunded, fund debited, verified activity, Audit Trail'), async ({ browser }) => {
     const z = gift('zakat');
-    test.skip(!z || flag('zakatSettled') !== '1', 'Blocked: the Zakat gift was not recorded (TC-DP-06-007)');
+    failIf(!z || flag('zakatSettled') !== '1', 'Blocked: the Zakat gift was not recorded (TC-DP-06-007)');
     const a = await adminCtx(browser);
     const r = await refund(a.page, z!.dn, 'donor-payments refund (Zakat)');
     evidence(`refunds: ${r.d.refunds.slice(0, 160)}; Zakat ${r.before.Zakat} → ${r.after.Zakat} (credited ${r.d0.credited}); status ${r.d.status}`);
@@ -219,7 +220,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-DP-07-009', 'the Zakat gift refunded by TC-DP-13-004'), async () => {
     const row = flag('refundedRow');
-    test.skip(!row, 'Blocked: TC-DP-13-004 did not refund');
+    failIf(!row, 'Blocked: TC-DP-13-004 did not refund');
     evidence(`portal row: ${row}`);
     expect(row).toMatch(/Refunded/i);
     expect(row, 'not shown as Paid any more').not.toMatch(/\bPaid\b/);
@@ -243,7 +244,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-DP-09-003', 'Pause on the run\'s quarterly gift; Stripe pause_collection set'), async ({ browser }) => {
     const q = gift('quarterly');
-    test.skip(!q?.sub, 'Blocked: TC-DP-09-002 created no subscription');
+    failIf(!q?.sub, 'Blocked: TC-DP-09-002 created no subscription');
     const { ctx, page } = await donorCtx(browser);
     await page.goto('/portal/recurring'); await page.waitForLoadState('load');
     let dialogs = 0; page.on('dialog', d => { dialogs++; void d.accept(); });
@@ -258,7 +259,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-DP-15-008', 'paused recurring item and refunded gift present: statuses readable as text'), async ({ browser }) => {
-    test.skip(!gift('quarterly')?.sub, 'Blocked: no subscription (TC-DP-09-002)');
+    failIf(!gift('quarterly')?.sub, 'Blocked: no subscription (TC-DP-09-002)');
     const { ctx, page } = await donorCtx(browser);
     await page.goto('/portal/recurring'); await page.waitForLoadState('load');
     const rec = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
@@ -274,14 +275,14 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-DP-09-012', 'Pause asked for confirmation? (O56) — read from TC-DP-09-003, then resume'), async () => {
-    test.skip(flag('pauseConfirm') === undefined, 'Blocked: TC-DP-09-003 did not run');
+    failIf(flag('pauseConfirm') === undefined, 'Blocked: TC-DP-09-003 did not run');
     evidence(`confirmation dialogs on Pause: ${flag('pauseConfirm')}`);
     expect.soft(Number(flag('pauseConfirm')), 'Pause asks for confirmation (O56)').toBeGreaterThan(0);
   });
 
   test(...tc('TC-DP-09-004', 'Resume the paused quarterly gift'), async ({ browser }) => {
     const q = gift('quarterly');
-    test.skip(!q?.sub, 'Blocked: TC-DP-09-002 created no subscription');
+    failIf(!q?.sub, 'Blocked: TC-DP-09-002 created no subscription');
     const { ctx, page } = await donorCtx(browser);
     await page.goto('/portal/recurring'); await page.waitForLoadState('load');
     const card = recurringCard(page, /\$1\.00 \/ quarterly/i);
@@ -294,7 +295,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-DP-09-010', 'Update payment method opens a Stripe page; the schedule is unchanged'), async ({ browser }) => {
-    test.skip(!gift('quarterly')?.sub, 'Blocked: no subscription (TC-DP-09-002)');
+    failIf(!gift('quarterly')?.sub, 'Blocked: no subscription (TC-DP-09-002)');
     const { ctx, page } = await donorCtx(browser);
     await page.goto('/portal/recurring'); await page.waitForLoadState('load');
     const card = recurringCard(page, /\$1\.00 \/ quarterly/i);
@@ -315,7 +316,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-DP-09-006', 'Cancel at period end with the confirmation dismissed (O56: there is none, so it cancels)'), async ({ browser }) => {
-    test.skip(!gift('quarterly')?.sub, 'Blocked: no subscription (TC-DP-09-002)');
+    failIf(!gift('quarterly')?.sub, 'Blocked: no subscription (TC-DP-09-002)');
     const { ctx, page } = await donorCtx(browser);
     await page.goto('/portal/recurring'); await page.waitForLoadState('load');
     let dialogs = 0; page.on('dialog', d => { dialogs++; void d.dismiss(); });
@@ -334,7 +335,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-DP-09-005', 'Cancel at period end (clicked in TC-DP-09-006): portal + Stripe; past gift stays in history'), async ({ browser }) => {
     const q = gift('quarterly');
-    test.skip(!q?.sub || flag('cancelClicked') !== '1', 'Blocked: TC-DP-09-006 did not click Cancel');
+    failIf(!q?.sub || flag('cancelClicked') !== '1', 'Blocked: TC-DP-09-006 did not click Cancel');
     const { ctx, page } = await donorCtx(browser);
     await page.goto('/portal/recurring'); await page.waitForLoadState('load');
     const t = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
@@ -385,12 +386,12 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-BS-05-039', 'guest gift with the QA donor\'s email (TC-DP-13-003) appears in the donor\'s history'), async () => {
-    test.skip(!flag('guestLinked'), 'Blocked: TC-DP-13-003 did not run');
+    failIf(!flag('guestLinked'), 'Blocked: TC-DP-13-003 did not run');
     expect(flag('guestLinked'), 'linked to the existing donor account').toBe('1');
   });
 
   test(...tc('TC-DP-07-003', 'linking half: a guest gift with the QA donor\'s email shows in the portal (registering after the gift needs a fresh mailbox: email-link workstream)'), async () => {
-    test.skip(!flag('guestLinked'), 'Blocked: TC-DP-13-003 did not run');
+    failIf(!flag('guestLinked'), 'Blocked: TC-DP-13-003 did not run');
     expect(flag('guestLinked')).toBe('1');
   });
 
@@ -428,7 +429,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-DP-13-009', 'per-run guest alias: $999.99 then $1 more in the same year (doc: $999 + $1); admin flag, the donor has no portal login'), async ({ browser }) => {
-    test.skip(flag('std999Settled') !== '1', 'Blocked: the $999.99 gift was not recorded (TC-AP-03-007)');
+    failIf(flag('std999Settled') !== '1', 'Blocked: the $999.99 gift was not recorded (TC-AP-03-007)');
     const g = await guestCtx(browser);
     const a = await adminCtx(browser);
     const std = flag('std')!;
@@ -445,19 +446,19 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-AP-03-006', 'same donor as TC-DP-13-009: $999.99 + $1 completed in one year (doc: $600 + $400)'), async () => {
-    test.skip(!flag('stdRow1000'), 'Blocked: TC-DP-13-009 did not run');
+    failIf(!flag('stdRow1000'), 'Blocked: TC-DP-13-009 did not run');
     evidence(`donor row: ${flag('stdRow1000')!.replace(flag('std')!, '<std>')}`);
     expect(flag('stdRow1000'), 'flagged "enhanced impact access"').toMatch(/Yes —/);
   });
 
   test(...tc('TC-BS-05-041', 'threshold half from TC-DP-13-009 (below → not enhanced, ≥ $1,000 → enhanced); Zakat half from TC-DP-13-007'), async () => {
-    test.skip(!flag('stdRow1000'), 'Blocked: TC-DP-13-009 did not run');
+    failIf(!flag('stdRow1000'), 'Blocked: TC-DP-13-009 did not run');
     expect(flag('stdRow999')).not.toMatch(/Yes —|Enhanced/);
     expect(flag('stdRow1000')).toMatch(/Yes —/);
   });
 
   test(...tc('TC-DP-13-014', 'refund the $1 gift so the year drops to $999.99: access revoked, or kept consistently'), async ({ browser }) => {
-    test.skip(flag('std1Settled') !== '1', 'Blocked: the $1 top-up was not recorded (TC-DP-13-009)');
+    failIf(flag('std1Settled') !== '1', 'Blocked: the $1 top-up was not recorded (TC-DP-13-009)');
     const a = await adminCtx(browser);
     const std = flag('std')!;
     await refund(a.page, gift('std1')!.dn, 'donor-payments refund (threshold top-up)');
@@ -545,7 +546,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-AP-04-011', 'refund of a gift paid with 4000…5126: Stripe accepts the refund, then it fails ~2 min later; the ledger must not keep the debit'), async ({ browser }) => {
-    test.skip(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to see the refund fail');
+    failIf(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to see the refund fail');
     const { ctx, page } = await donorCtx(browser);
     const a = await adminCtx(browser);
     const { dn } = await pay(page, { cause: 'Education', amount: '1', frequency: 'One-Time', name: 'QA Donor Test', email: env.DONOR_EMAIL }, 'refundfail', CARD.refundFails);
@@ -581,7 +582,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   // ---------------------------------------------------------------------------------------------------------------
 
   test(...tc('TC-BS-05-034', 'QA donor $1 Education; its credited checkout.session.completed re-sent to the site webhook through Stripe (retry API): one credit, one row', ['TC-AP-04-015']), async ({ browser }) => {
-    test.skip(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to re-send the event');
+    failIf(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to re-send the event');
     const { ctx, page } = await donorCtx(browser);
     const a = await adminCtx(browser);
     const { dn } = await pay(page, { cause: 'Education', amount: '1', frequency: 'One-Time', name: 'QA Donor Test', email: env.DONOR_EMAIL }, 'webhook');
@@ -608,7 +609,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-BS-05-060', 'the same event re-sent again ≥ 5 min after it was created; Stripe re-signs a re-delivery, so this checks the "accepted only idempotently" half (a stale signature needs the webhook secret: manual)'), async ({ browser }) => {
     const evt = flag('webhookEvt'); const w = gift('webhook');
-    test.skip(!evt || !w, 'Blocked: TC-BS-05-034 did not record its event');
+    failIf(!evt || !w, 'Blocked: TC-BS-05-034 did not record its event');
     test.setTimeout(12 * 60_000); // waits out the 5-minute tolerance, then refunds
     const a = await adminCtx(browser);
     const wait = Number(flag('webhookEvtCreated')) * 1000 + 5 * 60_000 + 5000 - Date.now();
@@ -633,7 +634,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-AP-04-014', 'the run\'s gift, now Refunded (terminal): its checkout.session.completed re-sent; listed under Ignored terminal events, gift not re-credited'), async ({ browser }) => {
     const evt = flag('webhookEvt'); const w = gift('webhook');
-    test.skip(!evt || flag('webhookRefunded') !== '1', 'Blocked: the webhook gift was not refunded (TC-BS-05-060)');
+    failIf(!evt || flag('webhookRefunded') !== '1', 'Blocked: the webhook gift was not refunded (TC-BS-05-060)');
     const a = await adminCtx(browser);
     const d0 = (await donationDetail(a.page, w!.dn))!;
     const before = await fundBalances(a.page);
@@ -651,7 +652,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-AP-04-016', 'QA donor $1 monthly Education (doc: test clock, which can\'t hold a Checkout customer); renewed through the Stripe API by a trial ending in 60 s (a real subscription_cycle invoice): new completed ledger row, fund credited again'), async ({ browser }) => {
-    test.skip(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to bill the subscription');
+    failIf(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to bill the subscription');
     test.setTimeout(15 * 60_000);
     const { ctx, page } = await donorCtx(browser);
     const a = await adminCtx(browser);
@@ -693,7 +694,7 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
 
   test(...tc('TC-DP-09-007', 'the run\'s monthly gift switched to the always-decline test card (pm_card_chargeCustomerFail) and billed now: past-due/failed state on Recurring and a donor notice; then cancelled + refunded'), async ({ browser }) => {
     const m = gift('monthly');
-    test.skip(!m?.sub, 'Blocked: TC-AP-04-016 created no subscription');
+    failIf(!m?.sub, 'Blocked: TC-AP-04-016 created no subscription');
     const { ctx, page } = await donorCtx(browser);
     const a = await adminCtx(browser);
     test.setTimeout(15 * 60_000);

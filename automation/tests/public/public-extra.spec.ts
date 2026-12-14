@@ -4,6 +4,7 @@ import { env } from '../../src/config/env';
 import { SiteHeader } from '../../src/pages/components/SiteChrome';
 import { horizontalOverflow } from '../../src/utils/layout';
 import { tabWalk } from '../../src/utils/keyboard';
+import { failIf } from '../../src/utils/blocked';
 
 /** Public site, read-only (batch 4). Nothing is submitted; chat checks never reach the model. */
 
@@ -70,7 +71,7 @@ test.describe('BS-01 Layout, keyboard, browsers', () => {
   for (const [name, type] of [['Firefox', firefox], ['WebKit (Safari engine)', webkit]] as Array<[string, BrowserType]>) {
     test.describe(name, () => test(...tc('TC-BS-01-021', `${name}: home → donate → contact without console errors (Chromium is every other test; Edge = Chromium)`), async () => {
       let browser: Browser;
-      try { browser = await type.launch(); } catch { test.skip(true, `Blocked: ${name} is not installed (npx playwright install)`); return; }
+      try { browser = await type.launch(); } catch { failIf(true, `Blocked: ${name} is not installed (npx playwright install)`); return; }
       const page = await (await browser.newContext({ baseURL: env.BASE_URL })).newPage();
       const errors: string[] = [];
       page.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 140)); });
@@ -96,7 +97,7 @@ test.describe('BS-03 / BS-04 Content and safeguarding (read-only)', () => {
     await sponsor.open();
     const cta = page.getByRole('link', { name: /support the program/i }).first();
     const profiles = await sponsor.profileHeadings().count();
-    test.skip(!(await cta.count()) && profiles > 0, `Not applicable: the CTA belongs to the empty state; ${profiles} published profile(s) exist`);
+    failIf(!(await cta.count()) && profiles > 0, `Not applicable: the CTA belongs to the empty state; ${profiles} published profile(s) exist`);
     await cta.click();
     await expect(page).toHaveURL(/\/donate\?cause=orphan/);
     await expect(page.locator('aside').first()).toContainText('Orphan & Vulnerable Child Support');

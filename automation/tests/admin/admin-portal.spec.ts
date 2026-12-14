@@ -3,6 +3,7 @@ import { env } from '../../src/config/env';
 import { ADMIN_AREAS, AdminPage, RecipientDetailPage, SettingsPage } from '../../src/pages/admin/AdminPages';
 import { formatAxe, seriousViolations } from '../../src/utils/a11y';
 import { overflowSweep } from '../../src/utils/layout';
+import { failIf } from '../../src/utils/blocked';
 
 /** Signed-in admin (Super Admin session from setup). View-only: no saves, status changes or deletes. */
 
@@ -76,7 +77,7 @@ test.describe('AP-06 / AP-08 Beneficiaries & recipient organizations (view only)
   test(...tc('TC-AP-06-016', 'first submission in the list, view only'), async ({ page }) => {
     const list = new AdminPage(page, '/admin/beneficiaries/submissions'); await list.open();
     const href = await page.locator('main a[href^="/admin/beneficiaries/submissions/"]').first().getAttribute('href').catch(() => null);
-    test.skip(!href, 'No submissions yet');
+    failIf(!href, 'No submissions yet');
     await page.goto(href!);
     const text = await list.bodyText();
     expect(text).toMatch(/SUB-[0-9A-F]{8}/);

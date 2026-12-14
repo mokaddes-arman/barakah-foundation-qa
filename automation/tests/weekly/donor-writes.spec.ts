@@ -6,6 +6,7 @@ import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE, DONOR_STATE } from '../../src/config/paths';
 import { InboxPage, resolveProbeTickets } from '../../src/pages/admin/AdminPages';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY, signed-in donor portal WRITES as the verified QA donor D-35390 (owner verified it 2026-12-08). Every change
@@ -29,7 +30,7 @@ const donorPassword = () => { const p = env.opt('DONOR_PASSWORD'); if (!p) throw
 async function donor(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
   const signedIn = (await ctx.cookies()).some(c => c.name.includes('session_token'));
-  if (!signedIn) { await ctx.close(); test.skip(true, 'Blocked: QA donor not signed in (see the setup evidence)'); }
+  if (!signedIn) { await ctx.close(); failIf(true, 'Blocked: QA donor not signed in (see the setup evidence)'); }
   return { ctx, page: await ctx.newPage() };
 }
 async function admin(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {

@@ -1,5 +1,6 @@
 import { test, expect, tc } from '../../src/fixtures/test';
 import { ChildProfilePage, PUBLIC_PATHS, POLICY_SLUGS } from '../../src/pages/public/PublicPages';
+import { failIf } from '../../src/utils/blocked';
 
 const SEO_PATHS = [...PUBLIC_PATHS, ...POLICY_SLUGS.slice(0, 5).map(s => `/policies/${s}`)];
 
@@ -55,7 +56,7 @@ test.describe('BS-03 Sponsor a Child: safeguarding of the public profile', () =>
   test(...tc('TC-BS-03-017'), async ({ page, sponsor }) => {
     await sponsor.open();
     const ids = await sponsor.profileHeadings().allInnerTexts();
-    test.skip(ids.length === 0, 'No published child profile to inspect');
+    failIf(ids.length === 0, 'No published child profile to inspect');
     const child = new ChildProfilePage(page, ids[0].trim());
     const res = await page.request.get(child.path);
     const html = await res.text();
@@ -73,7 +74,7 @@ test.describe('BS-03 Sponsor a Child: safeguarding of the public profile', () =>
     // Only children with a photo link one (others answer 404 at /photo). Never the real child SP-62D428DF (CLAUDE.md).
     const html = await page.content();
     const ids = [...new Set([...html.matchAll(/\/sponsor-a-child\/(SP-[0-9A-Z]{8})\/photo/g)].map(m => m[1]))].filter(id => id !== 'SP-62D428DF');
-    test.skip(ids.length === 0, 'No published QA child photo to inspect');
+    failIf(ids.length === 0, 'No published QA child photo to inspect');
     const res = await page.request.get(new ChildProfilePage(page, ids[0]).photoUrl());
     expect(res.status()).toBe(200);
     const buf = await res.body();

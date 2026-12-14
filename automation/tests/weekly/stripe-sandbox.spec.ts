@@ -5,6 +5,7 @@ import { ADMIN_STATE } from '../../src/config/paths';
 import { openCheckout, type CheckoutOptions } from '../../src/pages/public/StripeCheckout';
 import { DonationsPage, type LedgerRow } from '../../src/pages/admin/AdminPages';
 import { stripe, hasStripeSandbox, publicIdOf, type StripeSession } from '../../src/utils/stripe';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY, Stripe sandbox (STRIPE_SECRET_KEY = sk_test_). Opens real site-created Checkout sessions and reads them back
@@ -15,7 +16,7 @@ import { stripe, hasStripeSandbox, publicIdOf, type StripeSession } from '../../
  */
 test.use(LOGGED_OUT);
 test.describe.configure({ mode: 'default', timeout: 180_000 });
-test.skip(!hasStripeSandbox(), 'Not applicable: STRIPE_SECRET_KEY (sk_test_) is not configured');
+test.beforeEach(() => failIf(!hasStripeSandbox(), 'Not applicable: STRIPE_SECRET_KEY (sk_test_) is not configured'));
 
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });
 const email = () => env.ORG_EMAIL.replace(/\+[^@]*@/, '+stripe@');

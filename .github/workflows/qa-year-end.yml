@@ -79,6 +79,16 @@ jobs:
           path: automation/reports/
           retention-days: 400
 
+      - name: Upload new QA account credentials (private artifact, 7 days; delete after updating the secrets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: qa-new-accounts-${{ github.run_number }}
+          path: automation/new-qa-accounts/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Remove .env and sessions
         if: always()
         working-directory: .

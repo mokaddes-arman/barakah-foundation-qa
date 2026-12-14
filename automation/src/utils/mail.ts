@@ -15,7 +15,7 @@ export interface Mail {
 
 function creds(): { user: string; pass: string } | null {
   const pass = (env.opt('QA_IMAP_PASSWORD') || env.opt('GMAIL_APP_PASSWORD') || '').trim().replace(/^["']|["']$/g, '').replace(/\s+/g, '');
-  const base = env.opt('QA_IMAP_USER') || env.opt('DONOR_EMAIL') || '';
+  const base = env.opt('QA_IMAP_USER') || env.opt('QA_ACCOUNT_BASE') || 'mokaddes.arman.2111@gmail.com';
   if (!pass || !base) return null;
   return { user: base.replace(/^["']|["']$/g, '').replace(/\+[^@]*@/, '@'), pass };
 }

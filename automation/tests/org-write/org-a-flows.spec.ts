@@ -7,6 +7,7 @@ import { OrgChildrenPage, OrgDocumentsPage, OrgMessagesPage, OrgPortalPage, OrgP
 import { adminSession, AdminPage, AuditTrailPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
 import { pdf, pdfOfSize, png, TEN_MB } from '../../src/data/files';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY write flows on QA Org A (owner decision 2026-11-30). Every record carries the marker [weekly-<stamp>];
@@ -687,7 +688,7 @@ test.describe('OP-09 Messages (Org A)', () => {
     const links = await page.locator('main a[href*="/organization/messages/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!));
     await page.context().close();
     evidence(`Org A thread links: ${links.length}`);
-    test.skip(!links.length, 'Not applicable: the portal has no per-message URLs (threads open in place)');
+    failIf(!links.length, 'Not applicable: the portal has no per-message URLs (threads open in place)');
     const b = await orgB(browser);
     const res = await b.goto(links[0]);
     expect(await b.locator('main').innerText(), 'Org B sees Org A\'s thread').not.toContain(MARK);

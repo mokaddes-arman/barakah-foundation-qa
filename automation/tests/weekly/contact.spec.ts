@@ -4,6 +4,7 @@ import { ADMIN_STATE } from '../../src/config/paths';
 import { ContactPage } from '../../src/pages/public/PublicPages';
 import { AdminPage, AuditTrailPage } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY public contact-form flows. A successful submission also opens the AI assistant (model usage), hence weekly.
@@ -176,7 +177,7 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
     const a = await adminContact(browser);
     const name = (await rowsNamed(a.page, NAME('bell')).count()) ? NAME('bell') : NAME('double');
     const row = rowsNamed(a.page, name).first();
-    test.skip(!(await row.count()), 'Blocked: no row of this run to delete (TC-AP-02-007 / TC-BS-04-014 did not store one)');
+    failIf(!(await row.count()), 'Blocked: no row of this run to delete (TC-AP-02-007 / TC-BS-04-014 did not store one)');
     const href = (await row.getAttribute('href'))!;
     const id = href.split('/').pop()!;
     let prompt = '';
@@ -201,7 +202,7 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
   });
 
   test(...tc('TC-BS-04-016', 'uses the TC-BS-04-008 submission; current mailbox state; support-mailbox delivery needs mailbox access'), async ({ browser }) => {
-    test.skip(!okConfirmation, 'Blocked: the TC-BS-04-008 submission did not run');
+    failIf(!okConfirmation, 'Blocked: the TC-BS-04-008 submission did not run');
     expect(okConfirmation, 'misleading error to the visitor').not.toMatch(/could not send|failed|error/i);
     const a = await adminContact(browser);
     await expect(rowsNamed(a.page, NAME('ok')).first(), 'record saved').toBeVisible();
@@ -256,7 +257,7 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
       body = await res.text();
     }
     evidence(`honeypot replay → HTTP ${res.status()}; ${THROTTLED.test(body) ? 'still throttled' : /thank you/i.test(body) ? 'answered like a success' : 'no success text'}`);
-    test.skip(THROTTLED.test(body), 'Inconclusive: the contact form was still throttling');
+    failIf(THROTTLED.test(body), 'Inconclusive: the contact form was still throttling');
     expect(res.status(), 'no 500').toBeLessThan(500);
     const a = await adminContact(browser);
     expect(await rowsNamed(a.page, NAME('honeypot')).count(), 'honeypot submission listed in admin').toBe(0);

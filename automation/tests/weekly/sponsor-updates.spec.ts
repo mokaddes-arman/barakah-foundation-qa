@@ -9,6 +9,7 @@ import { orgPage } from '../../src/support/sessions';
 import { OrgChildrenPage, OrgUpdatesPage } from '../../src/pages/org/OrgPages';
 import { AdminPage, AuditTrailPage, clickAndSave } from '../../src/pages/admin/AdminPages';
 import { pdf } from '../../src/data/files';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY sponsor quarterly-update flow and admin donor access (owner decisions 2026-12-03 / 2026-12-09).
@@ -53,12 +54,12 @@ async function admin(browser: Browser): Promise<{ ctx: BrowserContext; page: Pag
   return { ctx, page: await ctx.newPage() };
 }
 async function donor(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
-  test.skip(!fs.existsSync(DONOR_STATE), 'Blocked: QA donor not signed in');
+  failIf(!fs.existsSync(DONOR_STATE), 'Blocked: QA donor not signed in');
   const ctx = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
   ctx.setDefaultNavigationTimeout(60_000);
   const page = await ctx.newPage();
   await page.goto('/portal');
-  test.skip(new URL(page.url()).pathname.startsWith('/portal/login'), 'Blocked: QA donor session expired');
+  failIf(new URL(page.url()).pathname.startsWith('/portal/login'), 'Blocked: QA donor session expired');
   return { ctx, page };
 }
 async function settle(page: Page) { await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined); }
@@ -212,7 +213,7 @@ test.describe('AP-06 / OP-06 / DP-08 Sponsor sees a quarterly update only after 
 
   test(...tc('TC-AP-06-014', 'admin approves; the sponsor (QA donor) then sees it with the quarter label and no private data', ['TC-OP-06-005', 'TC-DP-13-005', 'TC-DP-08-003']), async ({ browser }) => {
     const s = load();
-    test.skip(!s.updHref, 'Blocked: TC-OP-06-004 did not post the update');
+    failIf(!s.updHref, 'Blocked: TC-OP-06-004 did not post the update');
     const d = await donor(browser);
     expect(await text(d.page, '/portal/sponsorships'), 'hidden before approval').not.toContain(UPDATE);
     if (!s.approved) {
@@ -242,7 +243,7 @@ test.describe('AP-06 / OP-06 / DP-08 Sponsor sees a quarterly update only after 
 
   test(...tc('TC-OP-06-006', 'approved update: logged out, the public child page and Org B never show it; the admin update URL is refused to the donor and Org B (no second donor login: scope note)'), async ({ browser, request }) => {
     const s = load();
-    test.skip(!s.approved, 'Blocked: TC-AP-06-014 did not approve');
+    failIf(!s.approved, 'Blocked: TC-AP-06-014 did not approve');
     const pub = await request.get(`/sponsor-a-child/${s.sp}`, { maxRedirects: 0 });
     expect((await pub.text()).includes(UPDATE), 'public child page').toBe(false);
     const anon = await request.get('/portal/sponsorships', { maxRedirects: 0 });
@@ -263,7 +264,7 @@ test.describe('AP-06 / OP-06 / DP-08 Sponsor sees a quarterly update only after 
   test(...tc('TC-DP-10-004', 'impact page lists the stored sponsorship only; then sponsorship inactive and the child retired (finally)'), async ({ browser }) => {
     const s = load();
     try {
-      test.skip(!s.sps, 'Blocked: no sponsorship was created');
+      failIf(!s.sps, 'Blocked: no sponsorship was created');
       const d = await donor(browser);
       const impact = await text(d.page, '/portal/impact');
       evidence(`impact: ${impact.slice(impact.indexOf('Impact reports'), impact.indexOf('Impact reports') + 300)}`);
@@ -354,7 +355,7 @@ test.describe('AP-03 / DP-13 Enhanced access and the admin override (QA donors, 
     const { href } = await donorHref(a.page, QA_DONOR);
     await a.page.goto(href); await settle(a.page);
     const label = (await overrideForm(a.page).locator('button[type="submit"]').innerText()).trim();
-    test.skip(!/grant/i.test(label), `QA donor already has an override ("${label}"): not touched`);
+    failIf(!/grant/i.test(label), `QA donor already has an override ("${label}"): not touched`);
     const d = await donor(browser);
     const chip = async () => (await text(d.page, '/portal')).match(/(Enhanced Impact Access|Standard access)(.{0,120}?)(?= Impact reports| Test mode)/)?.[0] ?? 'no chip';
     const impact = async () => (await text(d.page, '/portal/impact')).includes('Impact reports');

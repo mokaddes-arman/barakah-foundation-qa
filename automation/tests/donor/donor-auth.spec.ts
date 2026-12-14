@@ -3,6 +3,8 @@ import { test, expect, tc } from '../../src/fixtures/test';
 import { formatAxe, seriousViolations } from '../../src/utils/a11y';
 import { overflowSweep, PHONE_WIDTHS } from '../../src/utils/layout';
 import { env } from '../../src/config/env';
+import { runAccount } from '../../src/config/accounts';
+import { registerUnverifiedDonor } from '../../src/support/donor-accounts';
 
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });
 
@@ -173,15 +175,15 @@ test.describe('Donor accessibility & responsive', () => {
 test.describe('DP-02 / DP-04 verification and reset states (logged out)', () => {
   const unknown = 'qa-validation@example.com';
 
-  // Needs an account that is registered but NEVER verified. The QA donor is verified, so a dedicated +alias donor is used
-  // (secrets DONOR_UNVERIFIED_EMAIL / DONOR_UNVERIFIED_PASSWORD, created 2026-12-13; its mailbox link must never be clicked).
-  test(...tc('TC-DP-02-001', 'unverified QA donor with the correct password; skips once that donor is verified'), async ({ donorLogin: l, page }) => {
-    const email = env.opt('DONOR_UNVERIFIED_EMAIL'), password = env.opt('DONOR_UNVERIFIED_PASSWORD');
-    test.skip(!email || !password, 'DONOR_UNVERIFIED_EMAIL / DONOR_UNVERIFIED_PASSWORD not configured');
+  // Needs an account that is registered but NEVER verified. Every run registers its own new donor (a +alias of the QA Gmail,
+  // never opened), so the case no longer depends on a stored secret and cannot be spent by an earlier run.
+  test(...tc('TC-DP-02-001', 'unverified QA donor with the correct password (a new +alias donor registered by this run)'), async ({ donorLogin: l, page }) => {
+    const a = runAccount('qa-unverified');
+    await registerUnverifiedDonor(a);
     await l.open();
-    await l.signIn(email!, password!);
+    await l.signIn(a.email, a.password);
     const left = await page.waitForURL(u => !u.pathname.startsWith('/portal/login'), { timeout: 10_000 }).then(() => true, () => false);
-    test.skip(left, 'The unverified QA donor was verified: register a fresh +alias donor and update the secrets');
+    expect(left, 'an unverified donor must not get past the login page').toBe(false);
     await expect(page.getByText('Please verify your email before signing in.')).toBeVisible();
     await expect(page.getByRole('button', { name: /Resend verification email/i })).toBeVisible();
     const session = await page.request.get('/api/auth/get-session');

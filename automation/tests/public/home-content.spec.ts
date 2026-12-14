@@ -1,5 +1,6 @@
 import { test, expect, tc } from '../../src/fixtures/test';
 import { PublicPage } from '../../src/pages/public/PublicPages';
+import { failIf } from '../../src/utils/blocked';
 
 test.describe('BS-02 Home', () => {
   test(...tc('TC-BS-02-001'), async ({ home, page }) => {
@@ -88,7 +89,7 @@ test.describe('BS-03 Content pages', () => {
   test(...tc('TC-BS-03-005'), async ({ sponsor }) => {
     await sponsor.open();
     const profiles = await sponsor.profileHeadings().count();
-    test.skip(profiles > 0, `Not applicable: ${profiles} published profile(s) exist, so the empty state is not shown`);
+    failIf(profiles > 0, `Not applicable: ${profiles} published profile(s) exist, so the empty state is not shown`);
     await expect(sponsor.main.getByText(/No sponsorship profiles are available right now/i)).toBeVisible();
   });
 

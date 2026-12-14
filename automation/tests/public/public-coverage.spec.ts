@@ -7,6 +7,7 @@ import { ChatWidget, SiteFooter, SiteHeader } from '../../src/pages/components/S
 import { CAUSES, DRAFT_POLICY_SLUGS, POLICY_SLUGS } from '../../src/pages/public/PublicPages';
 import { horizontalOverflow } from '../../src/utils/layout';
 import { clippedText, TEXT_SPACING_CSS } from '../../src/utils/keyboard';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * Public site, read-only coverage (daily, logged out). GET only: nothing is submitted, no chat message is sent
@@ -272,12 +273,12 @@ test.describe('BS-06 Policies', () => {
   });
 
   test(...tc('TC-BS-06-011', 'admin read only (stored admin session); Site Content list compared with the 9 public policies'), async ({ browser }) => {
-    test.skip(!fs.existsSync(ADMIN_STATE), 'no stored admin session (run the setup project first)');
+    failIf(!fs.existsSync(ADMIN_STATE), 'no stored admin session (run the setup project first)');
     const ctx = await browser.newContext({ baseURL: env.BASE_URL, storageState: ADMIN_STATE });
     const page = await ctx.newPage();
     try {
       await page.goto('/admin/content'); await ready(page);
-      test.skip(await page.locator('input[type=password]').isVisible().catch(() => false), 'stored admin session expired (run the setup project)');
+      failIf(await page.locator('input[type=password]').isVisible().catch(() => false), 'stored admin session expired (run the setup project)');
       const managed = await page.locator('a[href^="/admin/content/policies-"]').evaluateAll(as => [...new Set(as.map(a => a.getAttribute('href')!.replace('/admin/content/policies-', '')))]);
       evidence(`policies in Site Content: ${managed.join(', ')}`);
       const published = POLICY_SLUGS.filter(s => !DRAFT_POLICY_SLUGS.includes(s));

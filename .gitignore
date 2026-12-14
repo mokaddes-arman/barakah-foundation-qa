@@ -8,3 +8,4 @@ automation/.auth/
 automation/reports/
 .claude/settings.local.json
 .merge-build/
+automation/new-qa-accounts/

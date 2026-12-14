@@ -4,11 +4,13 @@ import path from 'path';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
-import { DONOR_STATE } from '../../src/config/paths';
+import { runAccount } from '../../src/config/accounts';
+import { ensureVerifiedDonor } from '../../src/support/donor-accounts';
 import { captureAction, replay, setField } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
- * WEEKLY, sign-in / sign-out / redirect / CSRF cases for the verified QA donor D-35390. Each case signs in FRESH in its
+ * WEEKLY, sign-in / sign-out / redirect / CSRF cases for this run's own new QA donor (a +alias account created in beforeAll). Each case signs in FRESH in its
  * own context (the saved DONOR_STATE session is left alone, except in TC-DP-14-013 where it only captures requests).
  * Sign-ins are spaced ≥ 12 s apart (observed 2026-12-09: "Too many requests" after ~6 sign-ins in 30 s from one IP, the
  * setup project included); a 429 waits 65 s and retries once. At most ~14 sign-ins per run, and exactly ONE wrong
@@ -23,9 +25,12 @@ test.describe.configure({ timeout: 240_000 });
 const STAMP = (process.env.QA_RUN_ID || 'local').replace(/\D/g, '').slice(0, 12);
 const MARK = `[weekly-${STAMP}]`;
 const EVIL = 'https://evil.example';
-const mask = (s: string) => s.split(env.DONOR_EMAIL).join('<DONOR_EMAIL>');
+const mask = (s: string) => s.split(D.email).join('<DONOR_EMAIL>');
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description: mask(description) });
-const pw = () => { const p = env.opt('DONOR_PASSWORD'); if (!p) throw new Error('DONOR_PASSWORD not configured'); return p; };
+/** This run's own donor: a NEW +alias account of the QA Gmail, verified over IMAP in beforeAll, so these sign-in cases never share a session, rate-limit window or credentials with the other jobs that use DONOR_EMAIL. */
+const D = runAccount('qa-sessions');
+const pw = () => D.password;
+test.beforeAll(async ({ browser }) => { test.setTimeout(6 * 60_000); await ensureVerifiedDonor(browser, D); });
 const JSON_H = { 'content-type': 'application/json', origin: env.BASE_URL };
 
 const STATE = path.join(os.tmpdir(), `barakah-donor-sessions-${STAMP}.json`);
@@ -36,7 +41,7 @@ let refused = readState().refused;
 /** Keeps auth calls ≥ 12 s apart and stops the file once the correct password has been refused. */
 async function pace() {
   ({ lastAuth, refused } = readState());
-  test.skip(!!refused, `Skipped: the correct QA donor password was refused earlier (${refused}); wait 15 minutes before signing in again`);
+  failIf(!!refused, `Skipped: the correct QA donor password was refused earlier (${refused}); wait 15 minutes before signing in again`);
   const wait = lastAuth + 12_000 - Date.now();
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
   lastAuth = Date.now(); writeState({ lastAuth, refused });
@@ -52,7 +57,7 @@ async function login(browser: Browser, start = '/portal/login', password = pw())
   const page = await ctx.newPage();
   await go(page, start);
   await page.waitForURL(u => u.pathname === '/portal/login', { timeout: 15_000 });
-  await page.locator('main input[name=email]').fill(env.DONOR_EMAIL);
+  await page.locator('main input[name=email]').fill(D.email);
   await page.locator('main input[name=password]').fill(password);
   const submit = async () => {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -78,8 +83,8 @@ async function signOut(ctx: BrowserContext) {
   await ctx.close();
 }
 async function donorState(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
-  if (!(await sessionCookie(ctx))) { await ctx.close(); test.skip(true, 'Blocked: saved QA donor session missing'); }
+  const ctx = await browser.newContext({ storageState: D.state, baseURL: env.BASE_URL });
+  if (!(await sessionCookie(ctx))) { await ctx.close(); failIf(true, 'Blocked: saved QA donor session missing'); }
   return { ctx, page: await ctx.newPage() };
 }
 const ticketCount = async (page: Page) => { await go(page, '/portal/support'); return page.locator('main').getByText(/^T-[0-9A-F]{8}/).count(); };
@@ -92,7 +97,7 @@ test.describe('Donor sign-in, redirects and sign-out (fresh sessions)', () => {
     try {
       await page.route('**/api/auth/sign-in/email', async r => { await new Promise(res => setTimeout(res, 1500)); await r.continue().catch(() => undefined); });
       await go(page, '/portal/login');
-      await page.locator('main input[name=email]').fill(env.DONOR_EMAIL);
+      await page.locator('main input[name=email]').fill(D.email);
       await page.locator('main input[name=password]').fill(pw());
       const btn = page.locator('main form button[type=submit]');
       await btn.click();
@@ -112,7 +117,7 @@ test.describe('Donor sign-in, redirects and sign-out (fresh sessions)', () => {
     const page = await ctx.newPage();
     try {
       await go(page, '/portal/login');
-      await page.locator('main input[name=email]').fill(env.DONOR_EMAIL);
+      await page.locator('main input[name=email]').fill(D.email);
       await page.locator('main input[name=password]').fill(`Not-the-password-${STAMP}`);
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       const alert = page.locator('main [role=alert]').filter({ hasText: /password/i }).first();
@@ -286,7 +291,7 @@ test.describe('Donor sign-in, redirects and sign-out (fresh sessions)', () => {
 test.describe('Donor auth API and server actions from a foreign origin', () => {
   test(...tc('TC-DP-14-010', 'correct password from Origin https://evil.test, plus the preflight'), async () => {
     await pace();
-    const r = await fetch(`${env.BASE_URL}/api/auth/sign-in/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.test' }, body: JSON.stringify({ email: env.DONOR_EMAIL, password: pw() }) });
+    const r = await fetch(`${env.BASE_URL}/api/auth/sign-in/email`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.test' }, body: JSON.stringify({ email: D.email, password: pw() }) });
     const cookies = r.headers.getSetCookie().filter(c => /session_token=[^;]+/.test(c));
     const pre = await fetch(`${env.BASE_URL}/api/auth/sign-in/email`, { method: 'OPTIONS', headers: { origin: 'https://evil.test', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } });
     const acao = pre.headers.get('access-control-allow-origin') || '';

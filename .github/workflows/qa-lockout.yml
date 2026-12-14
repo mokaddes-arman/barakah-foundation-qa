@@ -27,6 +27,7 @@ jobs:
         working-directory: automation
     env:
       CI: 'true'
+      QA_ACCOUNT_RUN: ${{ github.run_id }}${{ github.run_attempt }} # stamp of the new per-run QA donors (+alias accounts of the QA Gmail)
       QA_SECURITY: '1'
       QA_PORTAL: ${{ inputs.portal }}
     steps:

@@ -10,6 +10,7 @@ import { OrgChildrenPage } from '../../src/pages/org/OrgPages';
 import { adminSession, AdminPage, AuditTrailPage, clickAndSave, deactivateProbeSponsorships } from '../../src/pages/admin/AdminPages';
 import { pdf, png } from '../../src/data/files';
 import { captureAction, dropField, replay, setField, type CapturedAction } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY child-submission lifecycle on QA Org A: submit → return → resubmit → approve → publish → unpublish.
@@ -65,7 +66,7 @@ function putChild(k: Key, patch: Child) { const s = load(); s.children[k] = { ..
 const child = (k: Key): Child => load().children[k] ?? {};
 function need(k: Key, ...fields: (keyof Child)[]): Child {
   const c = child(k);
-  for (const f of fields) test.skip(!c[f], `needs ${k}.${f} from an earlier test in this spec`);
+  for (const f of fields) failIf(!c[f], `needs ${k}.${f} from an earlier test in this spec`);
   return c;
 }
 const ser = (a: CapturedAction): SerialAction => ({ ...a, parts: a.parts.map(p => ({ ...p, data: p.data.toString('base64') })) });
@@ -168,9 +169,13 @@ async function pollGone(request: APIRequestContext, sp: string, since: number, m
 /** Submits the new-profile form and waits for one more row. */
 async function submitChild(page: Page, c: OrgChildrenPage) {
   const rows = page.locator('main table tbody tr');
-  const before = await rows.count();
+  // The table is capped (92 rows), so the row count stops growing once it is full: detect the new submission by content,
+  // i.e. a row text that was not in the list before the submit.
+  const snapshot = async () => new Set((await rows.allInnerTexts()).map(squash));
+  const before = await snapshot();
   await c.submitForReview.click();
-  await expect.poll(async () => { await page.reload(); return rows.count(); }, { timeout: 60_000, intervals: [3000] }).toBeGreaterThan(before);
+  await expect.poll(async () => { await page.reload(); return [...(await snapshot())].filter(r => !before.has(r)).length; },
+    { timeout: 60_000, intervals: [3000], message: 'a new submission row appears in the org list' }).toBeGreaterThan(0);
 }
 /** A returned profile's card in the org portal (the reason text sits next to the form, not in it). */
 function returnedCard(page: Page, text: string): Locator {
@@ -496,7 +501,7 @@ test.describe('AP-06 / OP-05 Child submission lifecycle (weekly, QA TEST PROFILE
   test(...tc('TC-AP-06-023', 's1 approved: no Approve/Return controls; captured Approve and Return replayed; no second beneficiary'), async ({ browser, request }) => {
     const c = need('s1', 'href', 'sp');
     const st = load();
-    test.skip(!st.approveCap || !st.returnCap, 'needs the captures from TC-AP-06-013 / 018');
+    failIf(!st.approveCap || !st.returnCap, 'needs the captures from TC-AP-06-013 / 018');
     const a = await admin(browser);
     expect(await subStatus(a.page, c.href!)).toBe('Approved');
     expect(await approveForm(a.page).count(), 'Approve form').toBe(0);
@@ -708,7 +713,7 @@ test.describe('AP-06 / OP-05 Child submission lifecycle (weekly, QA TEST PROFILE
       const sp = s.children[k]?.sp; if (!sp) continue;
       await expect.poll(async () => { const p = await publicState(request, sp); return p.page === 404 && !p.listed; }, { timeout: 6 * 60_000, intervals: [15_000], message: `${k} ${sp} still public` }).toBe(true);
     }
-    test.skip(!s.s1RetiredAt, 's1 was not retired by TC-BS-03-020');
+    failIf(!s.s1RetiredAt, 's1 was not retired by TC-BS-03-020');
     const wait = s.s1RetiredAt! + 5 * 60_000 + 5_000 - Date.now();
     if (wait > 0) await new Promise(r => setTimeout(r, wait));
     const after = await publicState(request, child('s1').sp!); const bust = await publicState(request, child('s1').sp!, true);

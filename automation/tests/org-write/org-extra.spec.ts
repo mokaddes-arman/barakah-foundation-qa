@@ -7,6 +7,7 @@ import { OrgChildrenPage, OrgLoginPage, OrgProfilePage, OrgRegisterPage, OrgUpda
 import { AdminPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
 import { fakeJpg, pdf, xssSvg } from '../../src/data/files';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY extra org cases. Same rules as the other org-write specs: marker [weekly-<stamp>], never approve a child,
@@ -94,7 +95,7 @@ test.describe('OP-01 Registration edge cases (each creates at most one org, clos
     const audit = new AdminPage(a.page, '/admin/audit'); await audit.open();
     const registered = (await a.page.locator('main tbody tr').allInnerTexts()).slice(0, 40).filter(t => /Organization registered/i.test(t)).length;
     evidence(`orgs named "${env.ORG_LEGAL_NAME}" listed now: ${rows} (closed ones are hidden); recent "Organization registered" audit rows: ${registered}`);
-    test.skip(registered === 0, 'Not applicable: the duplicate-name registration was rejected in TC-OP-01-027');
+    failIf(registered === 0, 'Not applicable: the duplicate-name registration was rejected in TC-OP-01-027');
     expect(registered).toBeGreaterThan(0);
     await a.ctx.close();
   });
@@ -163,7 +164,7 @@ test.describe('OP-05 / OP-06 Children and updates (Org A)', () => {
     const links = await page.locator('main a[href*="/organization/updates/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!));
     await page.context().close();
     evidence(`Org A update links: ${links.length}`);
-    test.skip(!links.length, 'Not applicable: updates have no per-item URLs in the portal (forged-child replay is TC-OP-06-011)');
+    failIf(!links.length, 'Not applicable: updates have no per-item URLs in the portal (forged-child replay is TC-OP-06-011)');
     const b = await (await orgPage(browser, 'B'));
     await b.goto(links[0]);
     expect(await b.locator('main').innerText()).not.toContain(MARK);

@@ -13,6 +13,7 @@ import {
   UsersPage, resolveProbeTickets,
 } from '../../src/pages/admin/AdminPages';
 import { authResults, extractLink, hasMailbox, maskAddress, maskUrl, searchMail, waitForMail, type Mail } from '../../src/utils/mail';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY email-link flows read through the QA Gmail inbox over IMAP (read-only; owner decision 2026-12-09, NOTES Section 10).
@@ -80,8 +81,8 @@ function linkAudit(m: Mail): { links: string[]; insecure: string[]; foreign: str
   const links = [...new Set([...m.html.matchAll(/href="([^"]+)"/g)].map(x => x[1].replace(/&amp;/g, '&')).filter(u => /^https?:/i.test(u)))];
   return { links, insecure: links.filter(u => u.startsWith('http:')), foreign: links.filter(u => new URL(u).hostname.replace(/^www\./, '') !== SITE.hostname.replace(/^www\./, '')) };
 }
-const mailbox = () => test.skip(!hasMailbox(), 'No QA mailbox configured (GMAIL_APP_PASSWORD)');
-function need<T>(v: T | undefined | null | false, why: string): T { if (!v) test.skip(true, `Blocked: ${why}`); return v as T; }
+const mailbox = () => failIf(!hasMailbox(), 'No QA mailbox configured (GMAIL_APP_PASSWORD)');
+function need<T>(v: T | undefined | null | false, why: string): T { if (!v) failIf(true, `Blocked: ${why}`); return v as T; }
 
 async function fresh(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] }, baseURL: env.BASE_URL });
@@ -243,7 +244,7 @@ test.describe('DP-01 / DP-02 Donor A sign-up and email verification', () => {
     const a: Donor = { email: donorAlias(`dpi${STAMP}a`), name: `QA DPI A ${STAMP} <img src=x onerror=alert(1)>`, pw: randomPassword('Qa#7', 12) };
     expect(a.pw.length, 'password is exactly 12 characters (TC-DP-01-008)').toBe(12);
     const r = await register(browser, 'a', a);
-    test.skip(/Too many sign-up attempts/i.test(r.message), `Blocked: site sign-up rate limit ("${r.message}"); rerun after 15 min`);
+    failIf(/Too many sign-up attempts/i.test(r.message), `Blocked: site sign-up rate limit ("${r.message}"); rerun after 15 min`);
     evidence(`button while submitting: "${r.busy}"; landed on ${r.landed}${r.message ? `; message "${r.message}"` : ''}`);
     expect(r.message, 'no validation error for the 12-char password').toBe('');
     expect(r.landed).toBe('/portal/check-email');
@@ -285,7 +286,7 @@ test.describe('DP-01 / DP-02 Donor A sign-up and email verification', () => {
     const prior = carry().donorVerify;
     keepForNextRun('donorVerify', a.verify1!); // never opened in this run: it expires before the next weekly run
     expect.soft(lifetime, 'token lifetime = 1 hour as the check-email page says').toBe(3600);
-    test.skip(!prior || Date.now() - prior.at < 65 * 60_000, 'No verification link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
+    failIf(!prior || Date.now() - prior.at < 65 * 60_000, 'No verification link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
     const { ctx, page } = await fresh(browser);
     try {
       const r = await page.goto(prior!.link); await page.waitForLoadState('load');
@@ -426,7 +427,7 @@ test.describe('DP-06…10 New donor (A, no gifts) empty states', () => {
   });
 
   test(...tc('TC-DP-09-009', 'needs a donor with paid one-time gifts only'), async () => {
-    test.skip(true, 'Not automated here: needs a paid one-time sandbox gift on a throwaway donor (and its refund); donor A has no gifts and the QA donor has a monthly gift');
+    failIf(true, 'Not automated here: needs a paid one-time sandbox gift on a throwaway donor (and its refund); donor A has no gifts and the QA donor has a monthly gift');
   });
 });
 
@@ -435,7 +436,7 @@ test.describe('DP-07…14 Two donors (A and B): isolation', () => {
     mailbox();
     const b: Donor = { email: donorAlias(`dpi${STAMP}b`), name: `QA DPI B ${STAMP}`, pw: randomPassword('Qa#8', 16) };
     const r = await register(browser, 'b', b);
-    test.skip(/Too many sign-up attempts/i.test(r.message), `Blocked: site sign-up rate limit ("${r.message}"); rerun after 15 min`);
+    failIf(/Too many sign-up attempts/i.test(r.message), `Blocked: site sign-up rate limit ("${r.message}"); rerun after 15 min`);
     expect(r.landed, r.message).toBe('/portal/check-email');
     const m = await waitForMail({ to: b.email, since: new Date(load().b!.since!), subject: /verify/i });
     const link = extractLink(m, VERIFY);
@@ -508,7 +509,7 @@ test.describe('DP-07…14 Two donors (A and B): isolation', () => {
       const qp = await q.newPage(); await go(qp, '/portal/donations');
       const theirs = [...new Set((await mainText(qp)).match(/DN-\d{5}/g) || [])];
       const receipt = await qp.locator('main a[href^="/portal/receipts/"]').first().getAttribute('href').catch(() => null);
-      test.skip(!theirs.length, 'QA donor session not available (DONOR_STATE) or it has no gifts');
+      failIf(!theirs.length, 'QA donor session not available (DONOR_STATE) or it has no gifts');
       await go(A.page, '/portal/donations');
       const mine = await mainText(A.page);
       const shown = theirs.filter(id => mine.includes(id));
@@ -526,7 +527,7 @@ test.describe('DP-07…14 Two donors (A and B): isolation', () => {
       const qp = await q.newPage(); await go(qp, '/portal/sponsorships');
       const sps = (await mainText(qp)).match(/SPS-[0-9A-F]{8}/)?.[0];
       const links = await qp.locator('main a[href^="/portal/sponsorships/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!));
-      test.skip(!sps, 'QA donor session not available or it has no sponsorship');
+      failIf(!sps, 'QA donor session not available or it has no sponsorship');
       const probes = [...new Set([`/portal/sponsorships/${sps}`, `/portal/sponsorships/${sps!.slice(4)}`, `/portal/sponsorships?sponsorship=${sps}`, `/portal/sponsorships?id=${sps}`, ...links])];
       const out: string[] = [];
       for (const p of probes) {
@@ -554,7 +555,7 @@ test.describe('DP-07…14 Two donors (A and B): isolation', () => {
     } finally { await q.close(); }
     const target = forms.find(f => /cancel/i.test(f.button) && Object.keys(f.fields).some(k => k.startsWith('$ACTION_ID_')));
     evidence(`QA donor recurring forms: ${forms.map(f => `"${f.button}" [${Object.keys(f.fields).map(k => k.replace(/_[0-9a-f]{20,}$/, '_<id>')).join(', ')}]`).join('; ') || 'none'}`);
-    test.skip(!target, 'No replayable cancel form on another donor (the QA donor\'s monthly gift is cancel-scheduled / ended; pause/resume are placeholders, O56)');
+    failIf(!target, 'No replayable cancel form on another donor (the QA donor\'s monthly gift is cancel-scheduled / ended; pause/resume are placeholders, O56)');
     const A = await asDonor(browser, 'a');
     try {
       const r = await A.ctx.request.post('/portal/recurring', { multipart: target!.fields, headers: { origin: env.BASE_URL }, maxRedirects: 0 });
@@ -710,7 +711,7 @@ test.describe('DP-04 Donor B password reset by email', () => {
       await f.email.fill(b.email); await f.submit.click();
       const m = await waitForMail({ to: b.email, since: t0, subject: /reset/i }).catch(() => null);
       if (m) keepForNextRun('donorReset', extractLink(m, DONOR_RESET));
-      test.skip(!prior || Date.now() - prior.at < 65 * 60_000, 'No donor reset link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
+      failIf(!prior || Date.now() - prior.at < 65 * 60_000, 'No donor reset link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
       await page.goto(prior!.link); await page.waitForLoadState('load');
       evidence(`link from run ${prior!.run} (${Math.round((Date.now() - prior!.at) / 60_000)} min old) → ${new URL(page.url()).pathname}: "${(await mainText(page)).slice(0, 120)}"`);
       expect(await unavailable(page), 'expired link refused').toBe(true);
@@ -741,7 +742,7 @@ test.describe('OP-03 / OP-04 Organization emails (own throwaway org)', () => {
     } finally { await ctx.close(); }
     const t0 = new Date();
     const answer = await orgForgot(browser, org.email, 600_000);
-    test.skip(answer.limited, `Blocked: org forgot-password rate limit for 10 min ("${answer.text}")`);
+    failIf(answer.limited, `Blocked: org forgot-password rate limit for 10 min ("${answer.text}")`);
     const m = await waitForMail({ to: org.email, since: t0, subject: /reset/i });
     const link = extractLink(m, ORG_RESET);
     save({ org: { ...load().org!, l1: link, resets: 1 } });
@@ -859,7 +860,7 @@ test.describe('OP-03 / OP-04 Organization emails (own throwaway org)', () => {
     const o = orgState();
     const t0 = new Date();
     const first = await orgForgot(browser, o.email, 600_000);
-    test.skip(first.limited, `Blocked: org forgot-password rate limit for 10 min ("${first.text}")`);
+    failIf(first.limited, `Blocked: org forgot-password rate limit for 10 min ("${first.text}")`);
     const pre = await waitForMail({ to: o.email, since: t0, subject: /reset/i });
     const l2 = extractLink(pre, ORG_RESET);
     save({ org: { ...load().org!, l2, resets: (load().org!.resets || 0) + 1 } });
@@ -916,7 +917,7 @@ test.describe('OP-03 / OP-04 Organization emails (own throwaway org)', () => {
     const m = answer.limited ? null : await waitForMail({ to: o.email, since: t0, subject: /reset/i, timeoutMs: 180_000 }).catch(() => null);
     evidence(`switched back on; sign-in works: ${on.ok}; forgot-password answer "${answer.text}" (${answer.tries} request(s)); reset email: ${m ? 'arrived' : 'none in 180 s'}`);
     expect(on.ok, 'account switched back on (sign-in)').toBe(true);
-    test.skip(answer.limited, `Blocked: org forgot-password rate limit for 10 min ("${answer.text}")`);
+    failIf(answer.limited, `Blocked: org forgot-password rate limit for 10 min ("${answer.text}")`);
     expect(m, 'reset email after switch-on').not.toBeNull();
     save({ org: { ...load().org!, resets: (load().org!.resets || 0) + 1 } });
     const { ctx, page } = await fresh(browser);
@@ -940,7 +941,7 @@ test.describe('OP-03 / OP-04 Organization emails (own throwaway org)', () => {
     const req = await orgForgot(browser, o.email);
     const m = req.limited ? null : await waitForMail({ to: o.email, since: t0, subject: /reset/i }).catch(() => null);
     if (m) { keepForNextRun('orgReset', extractLink(m, ORG_RESET)); save({ org: { ...load().org!, resets: (load().org!.resets || 0) + 1 } }); }
-    test.skip(!prior || Date.now() - prior.at < 65 * 60_000, 'No org reset link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
+    failIf(!prior || Date.now() - prior.at < 65 * 60_000, 'No org reset link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
     const { ctx, page } = await fresh(browser);
     try {
       await go(page, prior!.link);
@@ -1115,13 +1116,13 @@ test.describe('DP-03 / DP-01 Donor account lifecycle (admin side)', () => {
       const buttons = (await a.page.locator('main button, main a[role=button]').allInnerTexts()).map(b => b.trim()).filter(Boolean);
       const control = buttons.find(b => /delete|disable|deactivate|switch off|suspend|block/i.test(b));
       evidence(`admin donor detail actions: ${[...new Set(buttons)].join(' | ').slice(0, 300)}`);
-      test.skip(!control, 'Not supported: the admin donor record has no disable or delete action (the case is "if supported")');
+      failIf(!control, 'Not supported: the admin donor record has no disable or delete action (the case is "if supported")');
       evidence(`control found: "${control}" — automate the sign-in refusal on donor A next`);
     } finally { await a.ctx.close(); }
   });
 
   test(...tc('TC-DP-01-023', 're-registration after a donor soft-delete'), async () => {
-    test.skip(true, 'Not supported: no admin delete for donors (see TC-DP-03-020 evidence); nothing to re-register after');
+    failIf(true, 'Not supported: no admin delete for donors (see TC-DP-03-020 evidence); nothing to re-register after');
   });
 });
 

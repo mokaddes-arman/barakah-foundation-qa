@@ -11,6 +11,7 @@ import { adminSession, AdminPage, AuditTrailPage, clickAndSave, DistributionsPag
 import { DISTRIBUTION_AMOUNT } from '../../src/data/float';
 import { pdf } from '../../src/data/files';
 import { buildMultipart, captureAction, parseMultipart, replay, type CapturedAction } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY (owner decision 2026-11-30): one new organization per run, "QA Reg <stamp>", registered through the real UI,
@@ -56,7 +57,7 @@ const squash = (t: string) => t.replace(/\s+/g, ' ');
 
 function requireOrg(): Required<Pick<State, 'email' | 'password' | 'href'>> & State {
   const s = load();
-  test.skip(!s.email || !s.href, 'Blocked: this run did not register its QA org (see TC-OP-01-009)');
+  failIf(!s.email || !s.href, 'Blocked: this run did not register its QA org (see TC-OP-01-009)');
   return s as never;
 }
 async function admin(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
@@ -123,11 +124,11 @@ async function setBeneficiary(page: Page, href: string, v: Record<string, string
 }
 /** The verified QA donor's portal (saved session from setup). */
 async function donorPage(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
-  test.skip(!fs.existsSync(DONOR_STATE), 'Blocked: QA donor not signed in');
+  failIf(!fs.existsSync(DONOR_STATE), 'Blocked: QA donor not signed in');
   const ctx = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
   const page = await ctx.newPage();
   await page.goto('/portal'); await settle(page);
-  test.skip(new URL(page.url()).pathname.startsWith('/portal/login'), 'Blocked: QA donor session expired');
+  failIf(new URL(page.url()).pathname.startsWith('/portal/login'), 'Blocked: QA donor session expired');
   return { ctx, page };
 }
 async function portalText(page: Page, url: string): Promise<string> {
@@ -272,7 +273,7 @@ test.describe('Registration (one new QA org per run)', () => {
 
   test(...tc('TC-AP-02-004', 'org half: Overview "in due diligence" right before and after this run\'s registration (other specs may register orgs in parallel: ≥ +1) and the org listed as pending; donor half in donor-signup'), async ({ browser }) => {
     const s = requireOrg();
-    test.skip(s.dueBefore === undefined || Number.isNaN(s.dueBefore), 'Blocked: no Overview snapshot from before the registration');
+    failIf(s.dueBefore === undefined || Number.isNaN(s.dueBefore), 'Blocked: no Overview snapshot from before the registration');
     const a = await admin(browser);
     const c = await overviewCounts(a.page);
     const r = new RecipientsPage(a.page); await r.open();
@@ -429,7 +430,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
 
   test(...tc('TC-AP-02-011', 'Overview counters and the bell\'s organizationsWaiting, just before and after TC-OP-04-003 approves this run\'s org'), async ({ browser }) => {
     const s = requireOrg();
-    test.skip(!s.preApprove, 'Blocked: no snapshot from before the approval (TC-OP-04-003 did not start)');
+    failIf(!s.preApprove, 'Blocked: no snapshot from before the approval (TC-OP-04-003 did not start)');
     const a = await admin(browser);
     const now = { ...await overviewCounts(a.page), waiting: await organizationsWaiting(a.page) };
     evidence(`before ${JSON.stringify(s.preApprove)} → after ${JSON.stringify(now)}`);
@@ -441,7 +442,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
 
   test(...tc('TC-AP-18-011', 'this run\'s org on the Distributions form: not offered while pending, offered once approved (nothing is recorded; owner decision 2026-12-07); other approved orgs exist, so the "none approved" message is not shown'), async ({ browser }) => {
     const s = requireOrg();
-    test.skip(s.offeredWhilePending === undefined, 'Blocked: no snapshot from before the approval (TC-OP-04-003 did not start)');
+    failIf(s.offeredWhilePending === undefined, 'Blocked: no snapshot from before the approval (TC-OP-04-003 did not start)');
     const a = await admin(browser);
     const now = await offeredForDistribution(a.page);
     evidence(`offered while pending: ${s.offeredWhilePending}; after approval: ${now}`);
@@ -607,7 +608,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     const a = await admin(browser);
     const d = new DistributionsPage(a.page); await d.open();
     const avail = await d.available('Education');
-    test.skip(avail < Number(DISTRIBUTION_AMOUNT), `Blocked: Education has $${avail.toFixed(2)} available; the QA float is exhausted (src/data/float.ts)`);
+    failIf(avail < Number(DISTRIBUTION_AMOUNT), `Blocked: Education has $${avail.toFixed(2)} available; the QA float is exhausted (src/data/float.ts)`);
     const label = (await d.optionTexts(d.org)).find(o => o.includes(s.ro!));
     expect(label, 'approved org offered').toBeTruthy();
     const today = (await d.form.locator('[name="issuedOn"]').getAttribute('max')) || new Date().toISOString().slice(0, 10);
@@ -651,7 +652,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
     await ctx.close();
     evidence(`forgot-password (switched off): "${answer.match(/(If an active account[^.]*\.|Too many attempts[^.]*\.)/)?.[0] ?? answer.slice(-160)}"`);
     expect(answer, 'reset answer reveals the switch-off').not.toMatch(/switched off|disabled|deactivated|suspended/i);
-    test.skip(/Too many attempts/i.test(answer), 'reset form rate limited right now; neutral-answer half not checked');
+    failIf(/Too many attempts/i.test(answer), 'reset form rate limited right now; neutral-answer half not checked');
     expect(answer, 'neutral answer').toMatch(/If an active account uses that email, a reset link is on its way/);
   });
 
@@ -744,7 +745,7 @@ test.describe('Lifecycle (OP-04 / OP-15-003)', () => {
 
   test(...tc('TC-AP-05-024', 'suspended half: the org that received this run\'s distribution is not selectable any more; its DS row and receipt state are unchanged'), async ({ browser }) => {
     const s = requireOrg();
-    test.skip(!s.ds, 'Blocked: no distribution was recorded to this run\'s org (TC-AP-05-024 record half)');
+    failIf(!s.ds, 'Blocked: no distribution was recorded to this run\'s org (TC-AP-05-024 record half)');
     const a = await admin(browser);
     const status = await (await orgDetail(a.page)).status();
     const d = new DistributionsPage(a.page); await d.open();

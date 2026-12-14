@@ -7,6 +7,7 @@ import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { parseCsv } from '../../src/utils/csv';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY, donor sign-up edges and capped rate probes. Every account this file may create is a THROWAWAY plus-alias of
@@ -75,7 +76,7 @@ const signUp = (email: string, password: string, extra: Record<string, unknown> 
   post('/api/auth/sign-up/email', { name: 'QA Throwaway', email, password, confirmPassword: password, ...extra });
 /** Sign-up result usable for the case, or a skip when the 15-minute limit still blocks it. */
 function usable(r: Res, what: string): Res {
-  test.skip(r.status === 429 && LIMITED.test(r.text), `Blocked: sign-up limit (PORTAL_SIGNUP_RATE_LIMITED) still active for ${what}; rerun after 15 minutes`);
+  failIf(r.status === 429 && LIMITED.test(r.text), `Blocked: sign-up limit (PORTAL_SIGNUP_RATE_LIMITED) still active for ${what}; rerun after 15 minutes`);
   return r;
 }
 /** 403 = account exists, unverified, password right; 401 = no such account or wrong password; 200 = signed in (logged out again). */
@@ -187,7 +188,7 @@ test.describe('Donor sign-up API (throwaway aliases; P1 first)', () => {
 
   test(...tc('TC-AP-02-004', 'donor half: Overview "Donors" before the run\'s first sign-up vs now (other weekly specs add donors in parallel, so ≥ the aliases created); org half in registration-lifecycle'), async ({ browser }) => {
     const s = readState();
-    test.skip(s.donorsBefore === undefined || !s.created.length, 'Blocked: no Overview snapshot or no alias created this run');
+    failIf(s.donorsBefore === undefined || !s.created.length, 'Blocked: no Overview snapshot or no alias created this run');
     const now = await overviewDonors(browser);
     const listed: string[] = [];
     for (const e of s.created) if ((await donorRows(browser, e)) === 1) listed.push(e);
@@ -198,7 +199,7 @@ test.describe('Donor sign-up API (throwaway aliases; P1 first)', () => {
 
   test(...tc('TC-DP-13-012', 'a throwaway alias registered this run (unverified) is a row of Admin → Donors → Export CSV with the header\'s columns'), async ({ browser }) => {
     const email = readState().created.find(e => !/pw1000/.test(e));
-    test.skip(!email, 'Blocked: no alias created this run');
+    failIf(!email, 'Blocked: no alias created this run');
     const x = await donorExport(browser);
     const header = x.rows[0]?.map(h => h.trim()) ?? [];
     const row = x.rows.slice(1).find(r => r.some(c => c.toLowerCase() === email!.toLowerCase()));
@@ -215,7 +216,7 @@ test.describe('Donor sign-up API (throwaway aliases; P1 first)', () => {
 
 test.describe('Donor sign-up edges (throwaway aliases)', () => {
   test(...tc('TC-DP-01-013', 're-register the QA donor address (exact and upper-case); its password must keep working', ['TC-DP-01-014']), async ({ page, browser }) => {
-    test.skip(!env.opt('DONOR_PASSWORD'), 'DONOR_PASSWORD not configured');
+    failIf(!env.opt('DONOR_PASSWORD'), 'DONOR_PASSWORD not configured');
     const rowsBefore = await donorRows(browser, env.DONOR_EMAIL);
     const seen: string[] = [];
     for (const email of [env.DONOR_EMAIL, env.DONOR_EMAIL.toUpperCase()]) {
@@ -228,7 +229,7 @@ test.describe('Donor sign-up edges (throwaway aliases)', () => {
       const t = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
       const answer = new URL(page.url()).pathname === '/portal/check-email' ? `check-email page (API ${st})` : `stayed on register (API ${st}): "${(await page.locator('main [role=alert]').allInnerTexts()).join(' | ')}"`;
       seen.push(answer);
-      test.skip(st === 429 && /too many sign-up/i.test(t), 'Blocked: sign-up limit active');
+      failIf(st === 429 && /too many sign-up/i.test(t), 'Blocked: sign-up limit active');
       expect.soft(t, `${email === env.DONOR_EMAIL ? 'exact' : 'upper-case'}: no "already exists" hint (account enumeration)`).not.toMatch(/already (exists|registered)|in use/i);
     }
     evidence(`exact: ${seen[0]}; upper-case: ${seen[1]}`);
@@ -251,7 +252,7 @@ test.describe('Donor sign-up edges (throwaway aliases)', () => {
     await expect(btn, '"Creating account…" while busy').toHaveText(/Creating account/i, { timeout: 1500 });
     await expect(btn).toBeDisabled();
     await Promise.race([page.waitForURL(u => u.pathname === '/portal/check-email', { timeout: 30_000 }), page.locator('main [role=alert]').first().waitFor({ timeout: 30_000 })]).catch(() => undefined);
-    test.skip(status === 429 && LIMITED.test(body), 'Blocked: sign-up limit active');
+    failIf(status === 429 && LIMITED.test(body), 'Blocked: sign-up limit active');
     note(email, status);
     evidence(`sign-up requests sent: ${posts}, answer ${status}`);
     expect(posts, 'exactly one sign-up request').toBe(1);

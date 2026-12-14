@@ -11,6 +11,7 @@ import {
   AdminPage, DonationsPage, RefundForm, donationDetail, fundBalances, money, reconciliationRow, type DonationDetail,
 } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY, Stripe SANDBOX payments (owner decision 2026-12-03): pays real site-created Checkout sessions with Stripe
@@ -93,7 +94,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-BS-05-022', 'ledger row of the paid $1 Education gift'), async ({ browser }) => {
-    test.skip(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
+    failIf(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
     const a = await adminPage(browser);
     const row = await new DonationsPage(a.page).row(gifts.education);
     const d = await donationDetail(a.page, gifts.education);
@@ -107,7 +108,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-04-002', 'the paid $1 Education gift (doc: $25)'), async ({ browser }) => {
-    test.skip(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
+    failIf(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
     const a = await adminPage(browser);
     const row = await new DonationsPage(a.page).row(gifts.education);
     const d = await donationDetail(a.page, gifts.education);
@@ -121,7 +122,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-BS-05-023', 'Education balance, verified activity and reconciliation after the $1 gift'), async ({ browser }) => {
-    test.skip(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
+    failIf(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
     const a = await adminPage(browser);
     const before = JSON.parse(gifts.educationBefore ?? '{}').funds as Record<string, number> | undefined;
     const d = (await donationDetail(a.page, gifts.education))!;
@@ -139,7 +140,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-05-002', 'Education +credited, other funds unchanged (site credits non-Zakat gifts net of the processor fee)'), async ({ browser }) => {
-    test.skip(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
+    failIf(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
     const a = await adminPage(browser);
     const before = JSON.parse(gifts.educationBefore ?? '{}').funds as Record<string, number>;
     const now = await fundBalances(a.page);
@@ -149,7 +150,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-BS-05-025', 'Overview gross +$1.00 while the fund gets the net credit'), async ({ browser }) => {
-    test.skip(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
+    failIf(!gifts.education, 'Blocked: the paid one-time gift was not recorded (TC-BS-05-021, NOTES O40)');
     const a = await adminPage(browser);
     const before = JSON.parse(gifts.educationBefore ?? '{}').gross as number;
     const now = await gross(a.page);
@@ -177,7 +178,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-05-003', 'Zakat accounting detail after the $1 Zakat gift'), async ({ browser }) => {
-    test.skip(!gifts.zakat, 'Blocked: TC-BS-05-024 did not pay');
+    failIf(!gifts.zakat, 'Blocked: TC-BS-05-024 did not pay');
     const a = await adminPage(browser);
     await fundBalances(a.page);
     const t = (await a.page.locator('main').innerText()).replace(/\s+/g, ' ');
@@ -257,10 +258,10 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-04-009', 'a Pending gift is not listed, and a replayed refund of it is refused'), async ({ browser }) => {
-    test.skip(!refundable(), 'Blocked: no recorded paid gift to build a real refund request from');
+    failIf(!refundable(), 'Blocked: no recorded paid gift to build a real refund request from');
     const a = await adminPage(browser);
     const pending = (await new DonationsPage(a.page).allRows(2)).find(r => /Pending/.test(r.status));
-    test.skip(!pending, 'Not applicable: no Pending gift');
+    failIf(!pending, 'Not applicable: no Pending gift');
     const pd = (await donationDetail(a.page, pending!.id))!;
     const pendingUuid = pd.href.split('/').pop()!;
     const f = new RefundForm(a.page); await f.open();
@@ -277,7 +278,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-04-008', 'full refund of this run’s recorded $1 gift through the ledger form'), async ({ browser }) => {
-    test.skip(!refundable(), 'Blocked: no recorded paid gift (NOTES O40)');
+    failIf(!refundable(), 'Blocked: no recorded paid gift (NOTES O40)');
     const a = await adminPage(browser);
     const before = await fundBalances(a.page);
     const d0 = (await donationDetail(a.page, refundable()))!;
@@ -304,7 +305,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-04-010', 'the real refund request replayed twice at once after the refund'), async ({ browser }) => {
-    test.skip(!gifts.refundRequest, 'Blocked: TC-AP-04-008 did not refund');
+    failIf(!gifts.refundRequest, 'Blocked: TC-AP-04-008 did not refund');
     const a = await adminPage(browser);
     const raw = JSON.parse(gifts.refundRequest);
     const cap = { ...raw, parts: raw.parts.map((p: { data: string }) => ({ ...p, data: Buffer.from(p.data, 'base64') })) };
@@ -321,7 +322,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-12-003', 'refund half: the run\'s refund appears in the Audit Trail'), async ({ browser }) => {
-    test.skip(!gifts.refundRequest, 'Blocked: TC-AP-04-008 did not refund');
+    failIf(!gifts.refundRequest, 'Blocked: TC-AP-04-008 did not refund');
     const a = await adminPage(browser);
     const uuid = (await donationDetail(a.page, refundable()))?.href.split('/').pop() ?? '-';
     const audit = new AdminPage(a.page, '/admin/audit'); await audit.open();
@@ -333,11 +334,11 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-04-017', 'the 3-D Secure gift of this run: the real refund request replayed twice at once by one admin session (stands in for two admins)'), async ({ browser }) => {
-    test.skip(!gifts.threeDs, 'Blocked: TC-BS-05-033 did not pay its 3-D Secure gift');
+    failIf(!gifts.threeDs, 'Blocked: TC-BS-05-033 did not pay its 3-D Secure gift');
     const a = await adminPage(browser);
     const d0 = await donationDetail(a.page, gifts.threeDs);
-    test.skip(!d0 || d0.credited <= 0, `Blocked: ${gifts.threeDs} not recorded by the webhook (NOTES O40)`);
-    test.skip(!/No refund rows/.test(d0!.refunds), `Not applicable: ${gifts.threeDs} already has a refund`);
+    failIf(!d0 || d0.credited <= 0, `Blocked: ${gifts.threeDs} not recorded by the webhook (NOTES O40)`);
+    failIf(!/No refund rows/.test(d0!.refunds), `Not applicable: ${gifts.threeDs} already has a refund`);
     const before = await fundBalances(a.page);
     const f = new RefundForm(a.page); await f.open();
     await f.fill(gifts.threeDs, `QA ${STAMP} concurrent refund test`);
@@ -359,10 +360,10 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-18-017', 'the $1 Zakat gift of this run on the +pay@ alias (doc: $100); Overview, Donors, Ledger, Funds; the donor-portal half needs a verified donor'), async ({ browser }) => {
-    test.skip(!gifts.zakat, 'Blocked: TC-BS-05-024 did not pay its Zakat gift');
+    failIf(!gifts.zakat, 'Blocked: TC-BS-05-024 did not pay its Zakat gift');
     const a = await adminPage(browser);
     const d = await donationDetail(a.page, gifts.zakat);
-    test.skip(!d || d.credited <= 0, `Blocked: ${gifts.zakat} not recorded by the webhook (NOTES O40)`);
+    failIf(!d || d.credited <= 0, `Blocked: ${gifts.zakat} not recorded by the webhook (NOTES O40)`);
     const row = await new DonationsPage(a.page).row(gifts.zakat);
     evidence(`ledger: ${row && [row.gross, row.fund, row.zakat, row.status].join(' | ')}`);
     expect.soft(row?.gross, 'ledger gross').toBe('$1.00');
@@ -394,7 +395,7 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
   });
 
   test(...tc('TC-AP-18-010', 'chain for this run’s recorded $1 gift: ledger, balance, verified activity, audit (portal half needs a verified donor)'), async ({ browser }) => {
-    test.skip(!gifts.refundRequest, 'Blocked: TC-AP-04-008 did not refund');
+    failIf(!gifts.refundRequest, 'Blocked: TC-AP-04-008 did not refund');
     const a = await adminPage(browser);
     const row = await new DonationsPage(a.page).row(refundable());
     evidence(`ledger: ${row?.status} | ${row?.receipt}`);

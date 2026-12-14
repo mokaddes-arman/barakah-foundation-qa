@@ -7,6 +7,7 @@ import { env } from '../../src/config/env';
 import { AdminLoginPage, AuditTrailPage, AdminPage } from '../../src/pages/admin/AdminPages';
 import { OrgForgotPasswordPage, OrgLoginPage } from '../../src/pages/org/OrgPages';
 import { ContactPage } from '../../src/pages/public/PublicPages';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * Daily rate-limit and lockout checks (docs/qa/07-daily-security-checklist.md), owner-approved 2026-11-30.
@@ -78,7 +79,7 @@ test.describe('Lockout and throttling', () => {
   });
 
   test(...tc('TC-AP-01-008', 'QA_ADMIN2_USER from the same browser/IP while QA_ADMIN_USER is locked'), async ({ browser }) => {
-    test.skip(!state.adminLockedAt, 'Blocked: TC-AP-01-007 did not lock the QA admin');
+    failIf(!state.adminLockedAt, 'Blocked: TC-AP-01-007 did not lock the QA admin');
     const page = await freshPage(browser);
     const r = await adminAttempt(page, env.get('QA_ADMIN2_USER'), env.get('QA_ADMIN2_PASSWORD'));
     expect(r.ok, `second admin refused: "${r.message}"`).toBe(true);
@@ -185,7 +186,7 @@ test.describe('Lockout and throttling', () => {
   });
 
   test(...tc('TC-AP-12-005', 'failures from TC-OP-02-007 in this run'), async ({ page }) => {
-    test.skip(!state.orgFailedAt, 'Blocked: no org sign-in failures in this run');
+    failIf(!state.orgFailedAt, 'Blocked: no org sign-in failures in this run');
     const a = new AuditTrailPage(page); await a.open();
     const rows = (await a.rows().allInnerTexts()).filter(r => /Organization sign-in failed/i.test(r));
     expect(rows.length, '"Organization sign-in failed" entries').toBeGreaterThan(0);
@@ -195,7 +196,7 @@ test.describe('Lockout and throttling', () => {
 
 test.describe('Recovery after the cool-down', () => {
   test(...tc('TC-AP-01-007', `part 2: correct password works again ${LOCK_MINUTES} min after the lock`), async ({ browser }) => {
-    test.skip(!state.adminLockedAt, 'Blocked: lock was not triggered');
+    failIf(!state.adminLockedAt, 'Blocked: lock was not triggered');
     test.setTimeout((LOCK_MINUTES + 10) * 60_000);
     const page = await freshPage(browser);
     const until = state.adminLockedAt! + LOCK_MINUTES * 60_000 + 30_000;
@@ -208,7 +209,7 @@ test.describe('Recovery after the cool-down', () => {
   });
 
   test(...tc('TC-OP-02-007', 'part 2: correct org password works after the cool-down (polled every 2 min, up to 30 min)'), async ({ browser }) => {
-    test.skip(!state.orgThrottledAt, 'Blocked: org throttling was not triggered');
+    failIf(!state.orgThrottledAt, 'Blocked: org throttling was not triggered');
     test.setTimeout(35 * 60_000);
     const page = await freshPage(browser);
     let r = { ok: false, message: '' };

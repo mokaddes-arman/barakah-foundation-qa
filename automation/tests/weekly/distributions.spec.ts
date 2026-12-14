@@ -12,6 +12,7 @@ import { orgPage } from '../../src/support/sessions';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
 import { formatAxe, seriousViolations } from '../../src/utils/a11y';
 import { horizontalOverflow, PHONE_WIDTHS } from '../../src/utils/layout';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY fund distributions (owner decision 2026-12-07: "weekly $0.01 + QA float").
@@ -77,7 +78,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   test(...tc('TC-AP-05-007', `$${DISTRIBUTION_AMOUNT} Education to ${DISTRIBUTION_ORG} with Schedule F values (doc: $50 to "QA Test Orphanage")`), async ({ browser }) => {
     const a = await admin(browser);
     const avail = await a.d.available('Education');
-    test.skip(avail < Number(DISTRIBUTION_AMOUNT), `Blocked: Education has $${avail.toFixed(2)} available; the QA float is exhausted (top up with a sandbox gift, see src/data/float.ts)`);
+    failIf(avail < Number(DISTRIBUTION_AMOUNT), `Blocked: Education has $${avail.toFixed(2)} available; the QA float is exhausted (top up with a sandbox gift, see src/data/float.ts)`);
     expect(await a.d.optionTexts(a.d.org), 'QA Org A offered').toContain(DISTRIBUTION_ORG);
     const { today, yesterday } = await days(a.d);
     state.today = today;
@@ -102,7 +103,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-AP-05-008', 'balance card and "available" drop by exactly $0.01 at recording (confirmation half: TC-OP-07-003)'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const a = await admin(browser);
     state.availAfterRecord = await a.d.available('Education');
     state.eduAfterRecord = (await fundBalances(a.page)).Education;
@@ -113,7 +114,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-AP-05-022', 'newest "Distribution issued" entry'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const a = await admin(browser);
     const audit = new AuditTrailPage(a.page); await audit.open();
     const entry = (await audit.rows().allInnerTexts()).slice(0, 20).map(r => r.replace(/\s+/g, ' ')).find(r => /Distribution issued/i.test(r)) ?? '';
@@ -126,7 +127,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-001', 'QA Org A sees this run\'s distribution as awaiting confirmation'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     const card = (await f.card(state.ds!).innerText()).replace(/\s+/g, ' ');
@@ -142,7 +143,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-012', 'UI half: the confirm form takes the amount actually received'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     const form = f.confirmForm(state.ds!);
@@ -153,7 +154,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-014', 'with this run\'s open distribution'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     // The header logo link fails label-in-name on every org page (NOTES A24); this case is about the Funds content.
@@ -177,7 +178,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-005', 'QA Org B does not see QA Org A\'s distribution'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const page = await orgPage(browser, 'B');
     const f = new OrgFundsPage(page); await f.open();
     const t = await f.bodyText();
@@ -187,7 +188,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-006', 'mirror: Org A\'s captured confirm (aborted) replayed with Org B\'s session'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     const form = f.confirmForm(state.ds!);
@@ -206,7 +207,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-013'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     const form = f.confirmForm(state.ds!);
@@ -232,8 +233,8 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-002', 'Org A confirms in the portal; admin Receipt column and audit'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
-    test.skip(!!state.confirmed, `Blocked: already confirmed by an invalid probe (${state.confirmed})`);
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!!state.confirmed, `Blocked: already confirmed by an invalid probe (${state.confirmed})`);
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     const form = f.confirmForm(state.ds!);
@@ -260,7 +261,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-AP-05-011', 'Receipt shows confirmed with date; Education unchanged by the confirmation'), async ({ browser }) => {
-    test.skip(state.confirmed !== 'portal', 'Blocked: TC-OP-07-002 did not confirm');
+    failIf(state.confirmed !== 'portal', 'Blocked: TC-OP-07-002 did not confirm');
     const a = await admin(browser);
     const row = (await a.d.rows()).find(r => r.id === state.ds);
     const avail = await a.d.available('Education');
@@ -271,7 +272,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-003', '−$0.01 at recording, no change at confirmation'), async ({ browser }) => {
-    test.skip(state.confirmed !== 'portal' || state.eduAfterRecord === undefined, 'Blocked: TC-AP-05-008 / TC-OP-07-002 did not run');
+    failIf(state.confirmed !== 'portal' || state.eduAfterRecord === undefined, 'Blocked: TC-AP-05-008 / TC-OP-07-002 did not run');
     const a = await admin(browser);
     const now = (await fundBalances(a.page)).Education;
     evidence(`Education ${state.eduBefore} → ${state.eduAfterRecord} (recorded) → ${now} (confirmed)`);
@@ -281,7 +282,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-004', 'the real confirmation replayed twice at once'), async ({ browser }) => {
-    test.skip(!state.confirmCap, 'Blocked: TC-OP-07-002 did not confirm');
+    failIf(!state.confirmCap, 'Blocked: TC-OP-07-002 did not confirm');
     const page = await orgPage(browser, 'A');
     const raw = JSON.parse(state.confirmCap!);
     const cap: CapturedAction = { ...raw, parts: raw.parts.map((p: { data: string }) => ({ ...p, data: Buffer.from(p.data, 'base64') })) };
@@ -300,7 +301,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-011', '$0.01 half: receipts table and the home "Funds received" tile'), async ({ browser }) => {
-    test.skip(state.confirmed !== 'portal', 'Blocked: TC-OP-07-002 did not confirm');
+    failIf(state.confirmed !== 'portal', 'Blocked: TC-OP-07-002 did not confirm');
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     const row = (await f.receipts()).find(r => r.join(' ').includes(state.ds!)) ?? [];
@@ -315,7 +316,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-AP-05-019', 'Schedule F values (1.20 local, rate 120, rate date yesterday) shown with the distribution'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const a = await admin(browser);
     const row = (await a.d.rows()).find(r => r.id === state.ds);
     const rsc = await (await a.ctx.request.get('/admin/funds/distributions', { headers: { RSC: '1' } })).text();
@@ -328,7 +329,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   });
 
   test(...tc('TC-OP-07-008', 'Org A view of this run\'s distribution (local amount 1.20, rate 120)'), async ({ browser }) => {
-    test.skip(!state.ds, 'Blocked: TC-AP-05-007 did not record');
+    failIf(!state.ds, 'Blocked: TC-AP-05-007 did not record');
     const page = await orgPage(browser, 'A');
     const f = new OrgFundsPage(page); await f.open();
     const t = await f.bodyText();
@@ -371,10 +372,10 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
   test(...tc('TC-AP-05-016', 'UI: Zakat $0.01 to QA Org A (not Zakat-eligible)'), async ({ browser }) => {
     const a = await admin(browser);
     const zakat = await a.d.available('Zakat');
-    test.skip(zakat < 0.01, 'Blocked: Zakat has no balance, so a refusal would not prove the eligibility rule (QA float)');
+    failIf(zakat < 0.01, 'Blocked: Zakat has no balance, so a refusal would not prove the eligibility rule (QA float)');
     const orgId = await a.d.optionValue(a.d.org, DISTRIBUTION_ORG); // the recipient UUID ("QA Test Organization" is also a prefix of Org B)
     await a.page.goto(`/admin/recipients/${orgId}`); await a.page.getByText('Zakat eligibility').first().waitFor({ timeout: 30_000 });
-    test.skip(!/Not Zakat-eligible/.test(await new AdminPage(a.page).bodyText()), 'QA Org A is Zakat-eligible');
+    failIf(!/Not Zakat-eligible/.test(await new AdminPage(a.page).bodyText()), 'QA Org A is Zakat-eligible');
     await a.d.open();
     const { today } = await days(a.d);
     await a.d.fill({ org: DISTRIBUTION_ORG, fund: 'Zakat', amount: DISTRIBUTION_AMOUNT, purpose: PROBE('zakat ui'), issuedOn: today, method: 'Bank transfer' });
@@ -392,7 +393,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
 
   test(...tc('TC-AP-05-017', 'captured Education request replayed with the Zakat fund id'), async ({ browser }) => {
     const a = await admin(browser);
-    test.skip(await a.d.available('Zakat') < 0.01, 'Blocked: Zakat has no balance (QA float)');
+    failIf(await a.d.available('Zakat') < 0.01, 'Blocked: Zakat has no balance (QA float)');
     const zakatId = await a.d.optionValue(a.d.fund, 'Zakat · ');
     const cap = await captureRecord(a.d, 'forged zakat');
     await a.d.open();
@@ -410,7 +411,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
     if (await toggle.count()) { await toggle.click(); await a.page.waitForLoadState('load'); }
     const closed = await a.page.locator('main tr').filter({ hasText: /QA (Reg|Adm) \d+/ }).filter({ hasText: 'Closed' }).first()
       .locator('a[href^="/admin/recipients/"]').first().getAttribute('href').catch(() => null);
-    test.skip(!closed, 'No closed QA organization to use');
+    failIf(!closed, 'No closed QA organization to use');
     const uuid = closed!.split('/').pop()!;
     await a.d.open();
     const offered = await a.d.org.locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value));

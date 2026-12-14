@@ -8,6 +8,7 @@ import { AdminPage, adminSession, DistributionsPage, RecipientDetailPage, Refund
 import { ContactPage } from '../../src/pages/public/PublicPages';
 import { orgPage } from '../../src/support/sessions';
 import { isAutomationAlias } from '../../src/utils/stripe';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY server-side RBAC on write actions (TC-AP-18-018…032) plus Reporting access (TC-AP-11-003/004, fail on O21).
@@ -129,7 +130,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
       const email = squash(await a.page.locator('main').innerText()).match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0] ?? '';
       if (isAutomationAlias(email)) { target = o; break; }
     }
-    test.skip(!target, 'Blocked: no QA sandbox gift is eligible for a refund (needs one, e.g. the QA float)');
+    failIf(!target, 'Blocked: no QA sandbox gift is eligible for a refund (needs one, e.g. the QA float)');
     await f.open(); await f.fill(target!.label.split(' ')[0], MARK);
     const cap = await capture(a.page, '/admin/donations', () => f.submit.click());
     evidence(`target ${target!.label}`);
@@ -143,7 +144,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
   test(...tc('TC-AP-18-019', '$0.01 Education → QA Org A captured; Compliance / Program Manager are TC-AP-05-023'), async ({ browser }) => {
     const a = await admin(browser);
     const d = new DistributionsPage(a.page); await d.open();
-    test.skip(!(await d.form.count()), 'Blocked: the Record distribution form is not shown (no approved org or no funds)');
+    failIf(!(await d.form.count()), 'Blocked: the Record distribution form is not shown (no approved org or no funds)');
     const today = (await d.form.locator('[name="issuedOn"]').getAttribute('max')) || new Date().toISOString().slice(0, 10);
     await d.fill({ org: DISTRIBUTION_ORG, fund: 'Education', amount: DISTRIBUTION_AMOUNT, purpose: MARK, issuedOn: today, method: 'Bank transfer' });
     const cap = await capture(a.page, d.path, () => d.submit.click());
@@ -175,7 +176,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
   test(...tc('TC-AP-18-020', 'QA Org B: Approved → Enhanced monitoring captured'), async ({ browser }) => {
     const a = await admin(browser);
     const d = await orgB(a.page);
-    test.skip((await d.status()) !== 'Approved', `QA Org B is "${await d.status()}", expected Approved`);
+    failIf((await d.status()) !== 'Approved', `QA Org B is "${await d.status()}", expected Approved`);
     await d.statusForm.locator('select[name="toStatus"]').selectOption('enhanced_monitoring');
     await d.statusForm.locator('textarea[name="reason"]').fill(MARK);
     const cap = await capture(a.page, d.path, () => d.statusForm.getByRole('button', { name: 'Change status' }).click());
@@ -191,7 +192,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
     const a = await admin(browser);
     const d = await orgB(a.page);
     const markOn = a.page.getByRole('button', { name: 'Mark Zakat-eligible', exact: true });
-    test.skip(!(await markOn.count()), 'QA Org B is already Zakat-eligible');
+    failIf(!(await markOn.count()), 'QA Org B is already Zakat-eligible');
     await d.zakatForm.locator('input[name="reason"]').fill(MARK);
     const cap = await capture(a.page, d.path, () => markOn.click());
     await refuse(browser, {
@@ -258,7 +259,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
     const href = await a.page.locator('main tr').evaluateAll((trs, list) => trs
       .filter(tr => list.some(id => (tr.textContent || '').includes(id)) && /Inactive/i.test(tr.lastElementChild?.textContent || tr.textContent || ''))
       .map(tr => tr.querySelector('a[href^="/admin/sponsorships/"]')?.getAttribute('href') || '').find(h => /[0-9a-f-]{36}$/.test(h)) ?? null, ids);
-    test.skip(!href, 'Blocked: no inactive sponsorship of a QA probe beneficiary (created by admin-records.spec.ts)');
+    failIf(!href, 'Blocked: no inactive sponsorship of a QA probe beneficiary (created by admin-records.spec.ts)');
     const edit = async () => { await a.page.goto(`${href}?edit=1`); await a.page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined); };
     const field = 'main [name="approvalStage"]';
     await edit();
@@ -420,7 +421,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
     const href = await a.page.locator('main :is(tr, li, article)').evaluateAll(rs => rs
       .filter(r => /QA Org (B )?Contact/.test(r.textContent || '') && /(New|In review)\s*Open chat/i.test((r.textContent || '').replace(/\s+/g, ' ')))
       .map(r => r.querySelector('a[href^="/admin/inbox/"]')?.getAttribute('href') || '').find(h => /[0-9a-f-]{36}$/.test(h)) ?? null);
-    test.skip(!href, 'Blocked: no open ticket from a QA org');
+    failIf(!href, 'Blocked: no open ticket from a QA org');
     const resolveBtn = a.page.getByRole('button', { name: 'Mark resolved' });
     await open(a.page, href!);
     const resolve = await capture(a.page, href!, () => resolveBtn.click());
@@ -456,7 +457,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
         await c.message.fill(`QA weekly RBAC check ${STAMP}: please ignore.`);
         await c.send.click(); await page.waitForTimeout(3000);
         const t = await c.main.innerText();
-        test.skip(/please wait a few minutes|too many|try again|slow down/i.test(t), 'Blocked: the contact form is throttled');
+        failIf(/please wait a few minutes|too many|try again|slow down/i.test(t), 'Blocked: the contact form is throttled');
         await open(a.page, '/admin/contact');
       }
       expect(await del().count(), 'QA contact conversation listed').toBe(1);

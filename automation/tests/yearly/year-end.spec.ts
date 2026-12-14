@@ -1,21 +1,23 @@
-import crypto from 'crypto';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
+import { adHocAccount } from '../../src/config/accounts';
+import { recordNewAccount } from '../../src/support/new-accounts';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { DonorLoginPage, DonorRegisterPage } from '../../src/pages/donor/DonorPages';
 import { openCheckout } from '../../src/pages/public/StripeCheckout';
 import { AdminPage, RefundForm, clickAndSave, donationDetail, money, type DonationDetail } from '../../src/pages/admin/AdminPages';
 import { extractLink, hasMailbox, maskAddress, waitForMail } from '../../src/utils/mail';
 import { hasStripeSandbox, stripe } from '../../src/utils/stripe';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * YEARLY year-end run for TC-DP-13-013 ($1,000 Enhanced-access threshold, ET vs UTC), owner decision 2026-12-11 (4):
  * "one run each year". It also proves the boundary half of TC-AP-02-003 (Overview chart = UTC months, while
  * "Gross gifts this month" counts US Eastern months).
  *
- * One per-year donor, a +alias of DONOR_EMAIL ("+ye<year>"), registered and verified over IMAP in the seed phase.
- * Its password is derived from DONOR_PASSWORD and the year (HMAC), so a fresh CI runner can sign in again; never printed.
+ * One per-year donor, a NEW account (+alias "+ye<year>" of the QA Gmail, QA_ACCOUNT_BASE), registered and verified over IMAP
+ * (GMAIL_APP_PASSWORD) in the seed phase. Its address and password are derived (adHocAccount), so a fresh CI runner can sign in again; never printed.
  * Phases (picked from the date, QA_YEAR_END_PHASE=seed|check|cleanup overrides; .github/workflows/qa-year-end.yml):
  *  - seed    (Dec 1, any December day before the check window): $500 General Fund, signed in. Idempotent.
  *  - check   (Dec 31 evening ET = Jan 1 UTC; skipped outside that window): the second $500, then the portal, Admin →
@@ -54,19 +56,17 @@ const NOW = new Date();
 const PHASE = phaseOf(NOW);
 /** The December the run is about (January runs clean up the previous year). */
 const YEAR = (() => { const et = parts(NOW, TZ); return et.m === 1 ? et.y - 1 : et.y; })();
-const ALIAS = env.DONOR_EMAIL.includes('+') ? env.DONOR_EMAIL.replace(/\+[^@]*@/, `+ye${YEAR}@`) : env.DONOR_EMAIL.replace('@', `+ye${YEAR}@`);
-const NAME = `QA Year End ${YEAR}`;
-const PASSWORD = (() => {
-  const k = env.opt('DONOR_PASSWORD');
-  if (!k) return '';
-  return `Ye${crypto.createHmac('sha256', k).update(`barakah-year-end-${YEAR}`).digest('base64url').slice(0, 16)}#9`;
-})();
+/** A brand-new account for this year's run, a +alias of the QA Gmail (QA_ACCOUNT_BASE); address and password are derived (src/config/accounts.ts), so the seed (Dec) and check (Dec 31) runs on different CI runners find the same donor and it never shares a session or credentials with another job. */
+const YEAR_DONOR = adHocAccount(`ye${YEAR}`, 'donor', `QA Year End ${YEAR}`);
+const ALIAS = YEAR_DONOR.email;
+const NAME = YEAR_DONOR.name;
+const PASSWORD = YEAR_DONOR.password;
 const PAID = (status: string) => !/Pending|Failed|Refunded|Expired|Cancel/i.test(status);
 
 const mask = (t: string) => t.split(ALIAS).join(maskAddress(ALIAS)).split(ALIAS.toLowerCase()).join(maskAddress(ALIAS))
   .split(env.DONOR_EMAIL).join('<DONOR_EMAIL>');
 const evidence = (description: string) => { test.info().annotations.push({ type: 'evidence', description: mask(description) }); console.log(`[year-end] ${mask(description)}`); };
-const need = <T>(v: T | undefined | null | false | '', why: string): T => { if (!v) test.skip(true, `Blocked: ${why}`); return v as T; };
+const need = <T>(v: T | undefined | null | false | '', why: string): T => { if (!v) failIf(true, `Blocked: ${why}`); return v as T; };
 
 async function fresh(browser: Browser): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] }, baseURL: env.BASE_URL });
@@ -94,7 +94,6 @@ async function openVerification(browser: Browser, since: Date): Promise<void> {
 }
 /** Signed-in context for the year's donor: registers and verifies it over IMAP the first time (seed phase only). */
 async function yearDonor(browser: Browser, mayCreate: boolean): Promise<{ ctx: BrowserContext; page: Page; how: string }> {
-  need(PASSWORD, 'DONOR_PASSWORD is not set (the year donor\'s password derives from it)');
   let s = await signIn(browser);
   if (s.ok) return { ...s, how: 'signed in' };
   await s.ctx.close();
@@ -126,6 +125,7 @@ async function yearDonor(browser: Browser, mayCreate: boolean): Promise<{ ctx: B
       if (!landed && !/Too many sign-up attempts/i.test(msg)) break;
     }
     need(landed, `registration of the ${YEAR} year-end donor did not reach check-email ("${msg}")`);
+    recordNewAccount(YEAR_DONOR, `year-end donor for ${YEAR} (TC-DP-13-013; the seed and check runs both use it)`);
     await openVerification(browser, t0);
     how = 'registered and verified over IMAP';
   }

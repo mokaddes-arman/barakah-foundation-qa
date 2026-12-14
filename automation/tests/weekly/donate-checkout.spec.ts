@@ -10,6 +10,7 @@ import { StripeCheckout, openCheckout, type CheckoutOptions } from '../../src/pa
 import { AdminPage, DonationsPage, countedThisMonth, donationDetail, money, overviewGross } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField, dropField, type CapturedAction } from '../../src/utils/multipart';
 import { hasStripeSandbox, stripe } from '../../src/utils/stripe';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY: donate flows that open a Stripe test-mode Checkout session. Each opened session leaves one unpaid
@@ -163,7 +164,7 @@ const guestGift = (): { dn?: string } => (fs.existsSync(GUEST_STATE) ? JSON.pars
 /** Admin detail text of the run's guest gift (Pending: never paid). */
 async function guestDetail(browser: import('@playwright/test').Browser): Promise<string> {
   const { dn } = guestGift();
-  test.skip(!dn, 'Blocked: the guest Checkout of TC-BS-05-035 did not open');
+  failIf(!dn, 'Blocked: the guest Checkout of TC-BS-05-035 did not open');
   const ctx = await browser.newContext({ storageState: ADMIN_STATE });
   const d = await donationDetail(await ctx.newPage(), dn!);
   await ctx.close();
@@ -215,7 +216,7 @@ test.describe('BS-05 Optional gift details and guest donor (unpaid Checkout, adm
 
   test(...tc('TC-BS-05-040', 'fixed guest alias +guest@ (no portal account): one donor record, linked to every guest gift; portal half needs SMTP'), async ({ browser }) => {
     const { dn } = guestGift();
-    test.skip(!dn, 'Blocked: the guest Checkout of TC-BS-05-035 did not open');
+    failIf(!dn, 'Blocked: the guest Checkout of TC-BS-05-035 did not open');
     const ctx = await browser.newContext({ storageState: ADMIN_STATE });
     const a = await ctx.newPage();
     await a.goto(`/admin/donors?q=${encodeURIComponent(guestEmail())}`); await a.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);

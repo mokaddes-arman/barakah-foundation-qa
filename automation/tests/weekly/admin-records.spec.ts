@@ -4,6 +4,7 @@ import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { AdminPage, adminSession, AuditTrailPage, RecipientDetailPage, RecipientsPage, restoreQaChild } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY admin record writes (beneficiaries, sponsorships, recipient organizations).
@@ -327,7 +328,7 @@ test.describe('AP-08 Recipient organizations (one "QA Adm <stamp>" org, closed a
   test(...tc('TC-AP-08-017', 'run\'s org reopened to Approved; profile kept'), async ({ browser }) => {
     const a = await admin(browser);
     const d = new RecipientDetailPage(a.page, await runOrg(a.page)); await d.open();
-    if ((await d.status()) !== 'Closed') test.skip(true, 'org is not Closed (TC-AP-08-012 did not finish)');
+    if ((await d.status()) !== 'Closed') failIf(true, 'org is not Closed (TC-AP-08-012 did not finish)');
     await d.changeStatus('Approved', `QA reopen ${STAMP}`);
     expect(await d.status()).toBe('Approved');
     expect(await d.recordText(), 'profile kept after close/reopen').toContain(`QA internal address ${STAMP}`);
@@ -340,7 +341,7 @@ test.describe('AP-08 Recipient organizations (one "QA Adm <stamp>" org, closed a
     const q = await adminSession(browser, env.QA_ADMIN_USER, env.get('QA_ADMIN_PASSWORD'));
     const A = new RecipientDetailPage(a.page, href); const Q = new RecipientDetailPage(q.admin.page, href);
     await A.open(); await Q.open();
-    if ((await A.status()) !== 'Approved') test.skip(true, 'needs the run\'s org Approved (TC-AP-08-017)');
+    if ((await A.status()) !== 'Approved') failIf(true, 'needs the run\'s org Approved (TC-AP-08-017)');
     for (const [p, label] of [[A, 'Suspended'], [Q, 'Enhanced monitoring']] as const) {
       await p.statusForm.locator('select[name="toStatus"]').selectOption({ label });
       await p.statusForm.locator('textarea[name="reason"]').fill(`QA race ${label} ${STAMP}`);

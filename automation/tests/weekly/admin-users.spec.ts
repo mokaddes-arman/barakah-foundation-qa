@@ -4,6 +4,7 @@ import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { AdminLoginPage, AdminPage, adminSession, AuditTrailPage, UsersPage } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY Users & Roles writes. Never changes the shared QA role users: each run creates temporary users
@@ -290,10 +291,10 @@ test.describe('AP-13 Users & Roles (temporary users, deleted at the end)', () =>
   });
 
   test(...tc('TC-AP-13-016', 'needs a single Super Admin'), async () => {
-    test.skip(true, 'Not applicable on staging: two Super Admins exist (ADMIN_USER and QA_ADMIN_USER); demoting either to test the guard would lock people out');
+    failIf(true, 'Not applicable on staging: two Super Admins exist (ADMIN_USER and QA_ADMIN_USER); demoting either to test the guard would lock people out');
   });
 
   test(...tc('TC-AP-13-018', 'precondition not reachable'), async () => {
-    test.skip(true, 'Not applicable: Users & Roles cannot be granted as extra access (extra areas: Donors … Settings), so no non-super user can edit accounts');
+    failIf(true, 'Not applicable: Users & Roles cannot be granted as extra access (extra areas: Donors … Settings), so no non-super user can edit accounts');
   });
 });

@@ -30,6 +30,7 @@ jobs:
         working-directory: automation
     env:
       CI: 'true'
+      QA_ACCOUNT_RUN: ${{ github.run_id }}${{ github.run_attempt }} # stamp of the new per-run QA donors (+alias accounts of the QA Gmail)
       QA_PORTAL: ${{ inputs.portal }}
     steps:
       - uses: actions/checkout@v4
@@ -109,6 +110,16 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN: ${{ github.run_number }}
         run: bash automation/scripts/ci-report-branch.sh push automation/shots qa-${{ inputs.portal }}-${{ inputs.tag }}-screenshots-${{ github.run_number }}
+
+      - name: Upload new QA account credentials (private artifact, 7 days; delete after updating the secrets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: qa-new-accounts-${{ inputs.portal }}-${{ inputs.tag }}-${{ github.run_number }}
+          path: automation/new-qa-accounts/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Remove .env and sessions
         if: always()

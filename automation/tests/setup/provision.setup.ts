@@ -1,11 +1,12 @@
-import { test as setup, expect, request as pwRequest, type Browser } from '@playwright/test';
+import { test as setup, expect, type Browser } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
 import { env } from '../../src/config/env';
 import { account, accountsOf, type QaAccount } from '../../src/config/accounts';
 import { ADMIN_STATE } from '../../src/config/paths';
-import { extractLink, hasMailbox, waitForMail } from '../../src/utils/mail';
 import { OrgLoginPage } from '../../src/pages/org/OrgPages';
+import { recordNewAccount } from '../../src/support/new-accounts';
+import { ensureVerifiedDonor } from '../../src/support/donor-accounts';
 
 /**
  * Creates the extra QA accounts (src/config/accounts.ts) the first time they are needed and saves their sign-in state, so cases
@@ -19,7 +20,6 @@ import { OrgLoginPage } from '../../src/pages/org/OrgPages';
 setup.describe.configure({ mode: 'serial', timeout: 8 * 60_000 });
 const portal = process.env.QA_PORTAL;
 const mine = (kind: 'org' | 'donor') => !portal || portal === kind;
-const H = { 'content-type': 'application/json', origin: env.BASE_URL };
 
 // ---------- organizations ----------
 async function orgSignsIn(browser: Browser, a: QaAccount): Promise<boolean> {
@@ -57,6 +57,7 @@ async function registerOrg(browser: Browser, a: QaAccount) {
     await p.check('input[name=consent]');
     await p.click('main form button[type=submit]');
     await p.waitForURL(/\/organization\/pending/, { timeout: 30_000 });
+    recordNewAccount(a, 'approved organization with an empty data state (empty-state cases)');
   } finally { await ctx.close(); }
 }
 
@@ -101,56 +102,10 @@ async function orgExists(browser: Browser, a: QaAccount): Promise<boolean> {
 }
 
 // ---------- donors ----------
-async function donorSignIn(a: QaAccount): Promise<{ status: number; cookies: string[] }> {
-  const api = await pwRequest.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } });
-  try {
-    const r = await api.post('/api/auth/sign-in/email', { headers: H, data: JSON.stringify({ email: a.email, password: a.password }), failOnStatusCode: false, maxRedirects: 0 });
-    const cookies = r.headersArray().filter(h => h.name.toLowerCase() === 'set-cookie' && /session_token=[^;]+/.test(h.value)).map(h => h.value.split(';')[0]);
-    return { status: r.status(), cookies };
-  } finally { await api.dispose(); }
-}
-
 for (const a of accountsOf('donor')) {
   setup(`provision donor account ${a.tag}`, async ({ browser }) => {
     if (!mine('donor')) return;
-    // 200 = ready; 403 = registered but unverified; 401 = does not exist yet.
-    let r = await donorSignIn(a);
-    if (r.status === 401) {
-      expect(hasMailbox(), 'the QA mailbox (GMAIL_APP_PASSWORD) is needed to verify new donor accounts').toBe(true);
-      const since = new Date();
-      const api = await pwRequest.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } });
-      const up = await api.post('/api/auth/sign-up/email', { headers: H, failOnStatusCode: false, maxRedirects: 0,
-        data: JSON.stringify({ name: a.name, email: a.email, password: a.password, confirmPassword: a.password }) });
-      await api.dispose();
-      expect([200, 201], `sign-up of ${a.tag} (status ${up.status()})`).toContain(up.status());
-      r = { status: 403, cookies: [] };
-      const mail = await waitForMail({ to: a.email, since, subject: /verif|confirm/i, timeoutMs: 240_000 });
-      const link = extractLink(mail, /verify|token/i);
-      const ctx = await browser.newContext({ baseURL: env.BASE_URL });
-      const page = await ctx.newPage();
-      await page.goto(link); await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => undefined);
-      await ctx.close();
-      r = await donorSignIn(a);
-    } else if (r.status === 403) {
-      // Registered earlier but never verified: ask for a new link and verify it.
-      const since = new Date();
-      const api = await pwRequest.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } });
-      await api.post('/api/auth/send-verification-email', { headers: H, failOnStatusCode: false, data: JSON.stringify({ email: a.email, callbackURL: '/portal' }) });
-      await api.dispose();
-      const mail = await waitForMail({ to: a.email, since, subject: /verif|confirm/i, timeoutMs: 240_000 });
-      const ctx = await browser.newContext({ baseURL: env.BASE_URL });
-      const page = await ctx.newPage();
-      await page.goto(extractLink(mail, /verify|token/i)); await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => undefined);
-      await ctx.close();
-      r = await donorSignIn(a);
-    }
-    expect(r.status, `${a.tag} signs in (verified)`).toBe(200);
-    // Save a browser session for the specs that need a signed-in second donor.
-    const ctx = await browser.newContext({ baseURL: env.BASE_URL });
-    await ctx.addCookies(r.cookies.map(c => { const [name, ...v] = c.split('='); return { name, value: v.join('='), url: env.BASE_URL }; }));
-    fs.mkdirSync(path.dirname(a.state), { recursive: true });
-    await ctx.storageState({ path: a.state });
-    await ctx.close();
+    await ensureVerifiedDonor(browser, a);
   });
 }
 

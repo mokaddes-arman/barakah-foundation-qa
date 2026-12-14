@@ -10,6 +10,7 @@ import { AuditTrailPage, DistributionsPage, RecipientDetailPage, SettingsPage } 
 import { OrgFundsPage } from '../../src/pages/org/OrgPages';
 import { orgPage } from '../../src/support/sessions';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY cross-panel edge flows on QA Org A (owner decisions 2026-12-07 / 2026-12-09).
@@ -78,7 +79,7 @@ test.describe('OP-04 / OP-07 / OP-15 Zakat eligibility, suspension and the Zakat
   test(...tc('TC-OP-04-016', `UI and replayed Zakat $${DISTRIBUTION_AMOUNT} refused while not eligible; allowed once marked eligible (reason) and audited`), async ({ browser }) => {
     const a = await admin(browser);
     const zakat = await a.d.available('Zakat');
-    test.skip(zakat < Number(DISTRIBUTION_AMOUNT), `Blocked: Zakat has $${zakat.toFixed(2)} available (QA float exhausted)`);
+    failIf(zakat < Number(DISTRIBUTION_AMOUNT), `Blocked: Zakat has $${zakat.toFixed(2)} available (QA float exhausted)`);
     const r = await orgA(a.page, a.d);
     const s0 = load();
     const eligibleBefore = s0.eligibleBefore ?? await isEligible(r);
@@ -145,8 +146,8 @@ test.describe('OP-04 / OP-07 / OP-15 Zakat eligibility, suspension and the Zakat
 
   test(...tc('TC-OP-07-010', 'Org A suspended for under a minute with this run\'s open Zakat distribution: UI and replayed confirm refused; Approved again'), async ({ browser }) => {
     const s = load();
-    test.skip(!s.ds, 'Blocked: TC-OP-04-016 did not record');
-    test.skip(!!s.confirmed, 'already confirmed in an earlier attempt');
+    failIf(!s.ds, 'Blocked: TC-OP-04-016 did not record');
+    failIf(!!s.confirmed, 'already confirmed in an earlier attempt');
     // Capture a valid confirmation while still approved (aborted: nothing is sent).
     const org = await orgPage(browser, 'A');
     const f = new OrgFundsPage(org); await f.open();
@@ -186,7 +187,7 @@ test.describe('OP-04 / OP-07 / OP-15 Zakat eligibility, suspension and the Zakat
 
   test(...tc('TC-OP-15-002', `Zakat trace at $${DISTRIBUTION_AMOUNT} (doc: $100, Zakat ≥ $100): −amount once at recording, receipt confirmed, audit shows eligibility, distribution, confirmation`), async ({ browser }) => {
     const s = load();
-    test.skip(!s.ds, 'Blocked: TC-OP-04-016 did not record');
+    failIf(!s.ds, 'Blocked: TC-OP-04-016 did not record');
     const org = await orgPage(browser, 'A');
     const f = new OrgFundsPage(org); await f.open();
     if (!s.confirmed && await f.confirmForm(s.ds!).count()) {
@@ -246,16 +247,16 @@ test.describe('DP-13 Settings → donor portal (restored)', () => {
   }
 
   test(...tc('TC-DP-13-011', 'Settings tax status pending → approved → original: donor home, Tax documents and a receipt view; audit'), async ({ browser }) => {
-    test.skip(!fs.existsSync(DONOR_STATE), 'Blocked: QA donor not signed in');
+    failIf(!fs.existsSync(DONOR_STATE), 'Blocked: QA donor not signed in');
     const a = await admin(browser);
     const donor = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
     const d = await donor.newPage();
     await d.goto('/portal');
-    test.skip(new URL(d.url()).pathname.startsWith('/portal/login'), 'Blocked: QA donor session expired');
+    failIf(new URL(d.url()).pathname.startsWith('/portal/login'), 'Blocked: QA donor session expired');
     const o = await orgForm(a.page);
     const before = await o.tax.inputValue();
     const approved = (await o.tax.locator('option', { hasText: 'approved' }).getAttribute('value'))!;
-    test.skip(before === approved, 'already approved: the pending → approved change cannot be shown');
+    failIf(before === approved, 'already approved: the pending → approved change cannot be shown');
     const pending = await portalText(d);
     let after: Record<string, string> = {};
     try {
@@ -312,7 +313,7 @@ test.describe('AP-21 / BS-11 Device proxies that write (restored / unpaid)', () 
     const page = await ctx.newPage();
     const original = await menuOrder(page);
     const from = original.indexOf('Contact');
-    test.skip(from < 1, `Contact is at position ${from}: nothing above it to swap with`);
+    failIf(from < 1, `Contact is at position ${from}: nothing above it to swap with`);
     const above = original[from - 1];
     let after: string[] = [];
     try {

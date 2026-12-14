@@ -49,6 +49,25 @@ export const account = (tag: string): QaAccount => {
   if (!a) throw new Error(`Unknown QA account "${tag}"`);
   return a;
 };
+/**
+ * A brand-new account for one purpose (a case that must not share a session or credentials with any other job), e.g.
+ * adHocAccount('ye2026') or adHocAccount(`sessions-${stamp}`). Same derivation as the fixed accounts: address
+ * <base>+<tag>@<domain>, derived password, so every CI job computes the same values and nothing is stored in a secret.
+ * It is created on first use by ensureVerifiedDonor() / registerUnverifiedDonor() (src/support/donor-accounts.ts).
+ */
+export function adHocAccount(tag: string, kind: AccountKind = 'donor', name?: string): QaAccount {
+  const t = tag.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  if (!t) throw new Error('adHocAccount needs a tag');
+  return {
+    tag: t, kind, name: name || `QA ${t}`,
+    get email() { return `${LOCAL}+${t}@${DOMAIN}`; },
+    get password() { return passwordFor(t); },
+    state: path.join(ROOT, '.auth', `${t}.json`),
+  } as QaAccount;
+}
+/** adHocAccount with the run's stamp in the tag (QA_ACCOUNT_RUN set by CI, else QA_RUN_ID digits, "local" off CI): a new account for every run, so reruns and parallel jobs never share it. */
+export const runAccount = (prefix: string, kind: AccountKind = 'donor'): QaAccount =>
+  adHocAccount(`${prefix}-${(process.env.QA_ACCOUNT_RUN || process.env.QA_RUN_ID || 'local').replace(/\D/g, '').slice(0, 12) || 'local'}`, kind);
 export const accountsOf = (kind: AccountKind) => Object.values(QA_ACCOUNTS).filter(a => a.kind === kind);
 
 /** Passwords of the derived accounts, for the report scrubber. */

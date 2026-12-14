@@ -6,6 +6,7 @@ import { orgPage } from '../../src/support/sessions';
 import { OrgRegisterPage, OrgUpdatesPage } from '../../src/pages/org/OrgPages';
 import { AdminPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField } from '../../src/utils/multipart';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY capped rate-limit probes (owner decision 2026-12-09: "Yes, capped"). Each probe stays far below the documented
@@ -71,7 +72,7 @@ test.describe('Capped rate-limit probes (weekly)', () => {
     const page = await orgPage(browser, 'A');
     await new OrgUpdatesPage(page).open();
     const form = page.locator('main form', { has: page.getByRole('button', { name: 'Submit update' }) });
-    test.skip(!(await form.count()), 'Blocked: QA Org A has no approved child, so the update form is not shown');
+    failIf(!(await form.count()), 'Blocked: QA Org A has no approved child, so the update form is not shown');
     await form.locator('select[name="beneficiaryId"]').selectOption({ index: 1 });
     await form.locator('select[name="quarter"]').selectOption({ index: 0 });
     await form.locator('textarea[name="progress"]').fill(`QA rate probe ${STAMP} (never stored)`);

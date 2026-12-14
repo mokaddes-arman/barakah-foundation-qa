@@ -8,6 +8,7 @@ import { ADMIN_STATE, DONOR_STATE } from '../../src/config/paths';
 import { formatAxe, seriousViolations } from '../../src/utils/a11y';
 import { horizontalOverflow, overflowSweep } from '../../src/utils/layout';
 import { clippedText, smallTargets, tabWalk, TEXT_SPACING_CSS } from '../../src/utils/keyboard';
+import { failIf } from '../../src/utils/blocked';
 
 /**
  * DAILY, signed-in donor portal, READ-ONLY (project donor-portal, state DONOR_STATE from the setup project).
@@ -24,7 +25,7 @@ const mainText = async (page: Page) => (await page.locator('main').innerText()).
 
 test.beforeEach(async ({ context }) => {
   const signedIn = (await context.cookies()).some(c => c.name.includes('session_token'));
-  test.skip(!signedIn, 'Blocked: QA donor not signed in (setup could not sign in; see the setup evidence)');
+  failIf(!signedIn, 'Blocked: QA donor not signed in (setup could not sign in; see the setup evidence)');
 });
 
 async function open(page: Page, path: string) {
@@ -211,7 +212,7 @@ test.describe('DP-07 Donations and receipts', () => {
   test(...tc('TC-DP-07-014', 'O53: pending rows must not offer a receipt'), async ({ page }) => {
     await open(page, '/portal/donations');
     const pending = page.locator('main tbody tr', { hasText: 'Pending' });
-    test.skip(!(await pending.count()), 'No pending gift on the QA donor');
+    failIf(!(await pending.count()), 'No pending gift on the QA donor');
     const offered = await pending.getByRole('link', { name: 'Download' }).count();
     const href = await pending.first().getByRole('link', { name: 'Download' }).getAttribute('href').catch(() => null);
     let doc = '';
@@ -231,7 +232,7 @@ test.describe('DP-07 Donations and receipts', () => {
       const link = a.page.locator('main tbody tr').filter({ hasText: /QA Weekly/ }).filter({ hasNotText: /QA Donor Test/ }).first().getByRole('link', { name: 'View' });
       otherId = ((await link.getAttribute('href').catch(() => '')) || '').split('/').pop() || '';
     } finally { await a.ctx.close(); }
-    test.skip(!/^[0-9a-f-]{36}$/.test(otherId), 'No QA automation gift of another donor found in the admin ledger');
+    failIf(!/^[0-9a-f-]{36}$/.test(otherId), 'No QA automation gift of another donor found in the admin ledger');
     for (const p of [`/portal/receipts/${otherId}`, `/portal/receipts/${otherId}/download`]) {
       const r = await page.request.get(p, { maxRedirects: 0 });
       expect(r.status(), `${p}: another donor's receipt`).toBe(404);
@@ -300,7 +301,7 @@ test.describe('DP-08 / DP-09 / DP-10 Sponsorships, recurring, documents', () => 
     await open(page, '/portal/sponsorships');
     const cards = await page.locator('main article, main li').filter({ hasText: /Sponsorship number SPS-[0-9A-F]{8}/ })
       .evaluateAll(els => els.map(e => (e as HTMLElement).innerText.replace(/\s+/g, ' ')));
-    test.skip(cards.length === 0, 'No sponsorship cards on the QA donor right now');
+    failIf(cards.length === 0, 'No sponsorship cards on the QA donor right now');
     const inactive = cards.filter(c => /\binactive\b/i.test(c));
     evidence(`${cards.length} sponsorship cards, ${inactive.length} inactive`);
     expect(inactive.length, 'QA donor has inactive sponsorship records (unpaid checkouts)').toBeGreaterThan(0);
@@ -323,7 +324,7 @@ test.describe('DP-08 / DP-09 / DP-10 Sponsorships, recurring, documents', () => 
 
   test(...tc('TC-DP-09-011', 'O56: placeholder controls and raw status'), async ({ page }) => {
     await open(page, '/portal/recurring');
-    test.skip(/No recurring gifts/.test(await mainText(page)), 'No recurring gift on the QA donor');
+    failIf(/No recurring gifts/.test(await mainText(page)), 'No recurring gift on the QA donor');
     const placeholders = await page.locator('main button[disabled][title]').evaluateAll(bs => bs.map(b => `${(b as HTMLElement).innerText.trim()}: ${b.getAttribute('title')}`).filter(t => /not defined|when payment processor/i.test(t)));
     const text = await mainText(page);
     evidence(`placeholder buttons: ${placeholders.join(' / ') || '-'}; raw status: ${text.match(/Status: [a-z_]+/)?.[0]}`);
@@ -549,7 +550,7 @@ test.describe('DP-06 / DP-07 / DP-08 / DP-09 / DP-11 / DP-12 more read-only chec
     const rows = await page.locator('main tbody tr').evaluateAll(trs => trs.map(tr => ({ cells: [...tr.querySelectorAll('td')].map(td => (td as HTMLElement).innerText.trim()), href: tr.querySelector('a[href*="/portal/receipts/"]')?.getAttribute('href') || '' })));
     const paid = rows.find(r => /^Paid$/i.test(r.cells[si] || '') && r.href);
     const pending = rows.find(r => /^Pending$/i.test(r.cells[si] || '') && r.href);
-    test.skip(!paid, 'No paid gift on the QA donor');
+    failIf(!paid, 'No paid gift on the QA donor');
     await open(page, paid!.href.replace(/\/download$/, ''));
     expect(await mainText(page), 'paid: a receipt number, separate from the payment status').toMatch(/RC-DN-\d+/);
     if (pending) {
@@ -562,7 +563,7 @@ test.describe('DP-06 / DP-07 / DP-08 / DP-09 / DP-11 / DP-12 more read-only chec
     test.setTimeout(240_000);
     await open(page, '/portal/sponsorships');
     const sps = [...new Set((await mainText(page)).match(/SP-[0-9A-F]{8}/g) || [])];
-    test.skip(!sps.length, 'No sponsored child with a public ID on the QA donor');
+    failIf(!sps.length, 'No sponsored child with a public ID on the QA donor');
     const a = await adminCtx(browser);
     const secrets: string[] = [];
     for (const sp of sps.slice(0, 4)) {
@@ -576,7 +577,7 @@ test.describe('DP-06 / DP-07 / DP-08 / DP-09 / DP-11 / DP-12 more read-only chec
       secrets.push(...vals.flatMap(v => [v, ...v.split(/\n+/).map(x => x.trim()).filter(x => x.length >= 8 && x !== v)]));
     }
     await a.ctx.close();
-    test.skip(!secrets.length, 'Admin shows no private values for these children');
+    failIf(!secrets.length, 'Admin shows no private values for these children');
     const payloads: Promise<string>[] = [];
     page.on('response', r => { if (r.url().startsWith(env.BASE_URL) && /text|json|x-component/.test(r.headers()['content-type'] || '')) payloads.push(r.text().catch(() => '')); });
     const docs: string[] = [];
@@ -591,7 +592,7 @@ test.describe('DP-06 / DP-07 / DP-08 / DP-09 / DP-11 / DP-12 more read-only chec
     await open(page, '/portal/sponsorships');
     const t = await mainText(page);
     const n = (t.match(/SPS-[0-9A-F]{8}/g) || []).length;
-    test.skip(!n, 'No sponsorship on the QA donor');
+    failIf(!n, 'No sponsorship on the QA donor');
     const cards = [...t.matchAll(/\b(active|inactive|paused|ended|cancell?ed)\b[^]{0,120}?(SPS-[0-9A-F]{8})/gi)].map(x => [x[2], x[1].toLowerCase()] as const);
     evidence(`${n} cards; statuses: ${cards.map(c => c.join('=')).join(', ')}`);
     expect(new Set(cards.map(c => c[0])).size, 'every card shows a status').toBe(new Set(t.match(/SPS-[0-9A-F]{8}/g)).size);
@@ -770,7 +771,7 @@ test.describe('Donor portal accessibility (signed in, plus auth pages logged out
 
   test(...tc('TC-DP-15-018', 'receipt PDF: tagged (StructTreeRoot, Marked), document language and title, text layer'), async ({ page }) => {
     const href = await paidReceiptHref(page);
-    test.skip(!href, 'No paid gift with a receipt on the QA donor');
+    failIf(!href, 'No paid gift with a receipt on the QA donor');
     const raw = (await (await page.request.get(href!.endsWith('/download') ? href! : `${href}/download`)).body()).toString('latin1');
     expect(raw.startsWith('%PDF-'), 'a PDF').toBe(true);
     // Objects sit in Flate-compressed object streams: inflate every small stream and search the result too.
@@ -852,7 +853,7 @@ test.describe('Donor portal responsive (signed in)', () => {
       await p.goto('/portal/donations'); await p.waitForLoadState('load');
       expect(new URL(p.url()).pathname).toBe('/portal/donations');
       const link = p.locator('main a[href$="/download"]').first();
-      test.skip(!(await link.count()), 'No receipt download link on the QA donor');
+      failIf(!(await link.count()), 'No receipt download link on the QA donor');
       const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 30_000 }), link.click()]);
       evidence(`download: ${dl.suggestedFilename()}`);
       expect(dl.suggestedFilename(), 'meaningful filename').toMatch(/^receipt-DN-\d+\.pdf$/);
