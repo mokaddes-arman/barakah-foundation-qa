@@ -45,6 +45,15 @@ export function writeBugReports(data: ReportData, runDir: string) {
     md.push('', `**Expected:** ${b.expected}`, '', '**Actual:**', '', '```text', b.actual.trim().slice(0, 4000), '```', '');
     if (b.screenshot) md.push(`**Evidence:** [screenshot](${b.screenshot})${b.trace ? ` · [trace](${b.trace}) (open with \`npx playwright show-trace\`)` : ''}`, '');
   }
+  const cm = data.completeness;
+  if (cm) {
+    md.push('## Coverage: every documented case accounted for', '');
+    md.push(`- **Documented cases:** ${cm.catalog} · **with a result:** ${cm.executed} · **automated but missing (filed as bugs):** ${cm.missing.length} · **not automated (manual only):** ${cm.notAutomated.length} · **yearly workflow only:** ${cm.yearlyOnly.length}`);
+    if (cm.missing.length) md.push(`- **Missing results:** ${cm.missing.join(', ')}`);
+    if (cm.notAutomated.length) md.push(`- **No automation yet (coverage gap):** ${cm.notAutomated.join(', ')}`);
+    if (cm.yearlyOnly.length) md.push(`- **Run only by the yearly workflow (Dec 31 window):** ${cm.yearlyOnly.join(', ')}`);
+    md.push('');
+  }
   if (flaky.length) {
     md.push('## Flaky tests (passed on retry, not filed as bugs)', '');
     for (const f of flaky) md.push(`- ${f.tcId} ${f.title} (${f.location})`);
@@ -111,6 +120,7 @@ img{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:12p
 ${bugs.map(b => `<tr><td><a href="#${esc(b.bugId)}">${esc(b.bugId)}</a></td><td class="${b.severity.toLowerCase()}">${b.severity}</td><td>${b.classification}</td><td>${esc(b.portal)}</td><td>${esc(b.title)}</td></tr>`).join('') || '<tr><td colspan="5">No failures in this run.</td></tr>'}
 </tbody></table>
 ${cards}
+${cm ? `<h2>Coverage: every documented case accounted for</h2><ul><li>Documented cases: ${cm.catalog} · with a result: ${cm.executed} · automated but missing (filed as bugs): ${cm.missing.length} · not automated (manual only): ${cm.notAutomated.length} · yearly workflow only: ${cm.yearlyOnly.length}</li>${cm.missing.length ? `<li>Missing results: ${esc(cm.missing.join(', '))}</li>` : ''}${cm.notAutomated.length ? `<li>No automation yet (coverage gap): ${esc(cm.notAutomated.join(', '))}</li>` : ''}${cm.yearlyOnly.length ? `<li>Run only by the yearly workflow: ${esc(cm.yearlyOnly.join(', '))}</li>` : ''}</ul>` : ''}
 ${flaky.length ? `<h2>Flaky tests (passed on retry, not filed)</h2><ul>${flaky.map(f => `<li>${esc(f.tcId)} ${esc(f.title)}</li>`).join('')}</ul>` : ''}
 </div></body></html>`;
   fs.writeFileSync(path.join(runDir, 'bug-report.html'), html);

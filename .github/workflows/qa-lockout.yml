@@ -13,6 +13,10 @@ on:
         description: 'Regex of the test-case IDs of this portal, e.g. "TC-AP-01-"'
         type: string
         required: true
+      wait:
+        description: '"no" when the caller (main-push.yml) already orders the lockout stage after every portal'
+        type: string
+        default: 'yes'
 
 permissions:
   contents: write
@@ -35,6 +39,7 @@ jobs:
 
       # Lockout runs only after ALL portal workers finished everything else (the accounts they share must not be locked meanwhile).
       - name: Wait for the other portal workers
+        if: ${{ inputs.wait != 'no' }}
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,9 +75,16 @@ jobs:
         if: always()
         working-directory: .
         run: |
+          # The job's report = results.json + the screenshots of its failed cases, per run folder. The final "bug report"
+          # job of main-push.yml merges these parts into one bug report.
           mkdir -p automation/shots
-          find automation/reports -path '*/evidence/*' -name '*.png' -exec cp -n {} automation/shots/ \; 2>/dev/null || true
-          echo "$(ls automation/shots | wc -l) screenshots collected"
+          for d in automation/reports/run-*; do
+            [ -f "$d/results.json" ] || continue
+            n=$(basename "$d"); mkdir -p "automation/shots/$n/evidence"
+            cp "$d/results.json" "automation/shots/$n/"
+            find "$d" -path '*/evidence/*' -name '*.png' -exec cp -n {} "automation/shots/$n/evidence/" \; 2>/dev/null || true
+          done
+          echo "$(find automation/shots -name '*.png' | wc -l) screenshots collected"
 
       - name: Upload screenshots
         if: always()

@@ -11,11 +11,12 @@ import path from 'path';
 import { writeExcel } from './lib/excel';
 import { writeBugReports } from './lib/bugs';
 import { writeDashboard } from './lib/dashboard';
-import { CoverageRow, ReportData, ResultRow, totalsOf } from './lib/model';
+import { CoverageRow, ReportData, ResultRow, BugRow, Completeness, severityFor, totalsOf } from './lib/model';
+import { loadCatalog } from '../src/utils/catalog';
 
 const [inputDir, outDir] = process.argv.slice(2);
 if (!inputDir || !outDir) { console.error('usage: merge-reports <inputDir> <outDir> [expectedParts=regression,security,org-write]'); process.exit(2); }
-const expected = (process.argv[4] || 'qa-reports,qa-security-reports,qa-weekly-reports').split(',');
+const expected = process.argv[4] === '-' ? [] : (process.argv[4] || 'qa-reports,qa-security-reports,qa-weekly-reports').split(',');
 
 const parts: Array<{ artifact: string; dir: string; data: ReportData }> = [];
 for (const artifact of fs.existsSync(inputDir) ? fs.readdirSync(inputDir) : []) {
@@ -54,6 +55,47 @@ for (const p of parts) for (const c of p.data.coverage) {
   else if (c.automated) prev.automated = true;
 }
 
+// ---- Completeness guard (owner rule 2026-12-14: not a single documented case may be missed) ----
+// Every case of docs/qa/04-test-cases must be accounted for. A case that has automation but no result in ANY job report (its
+// job crashed, its report is missing, a spec was dropped from the workflows) becomes a failed result + a bug. Cases with no
+// automation at all (manual only) are listed as a gap; cases only the yearly workflow automates are listed separately.
+const TC = /TC-[A-Z]{2}-\d{2}-\d{3}/g;
+function idsIn(dir: string): Set<string> {
+  const out = new Set<string>();
+  const walk = (d: string) => { for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) {
+    const p = path.join(d, e.name);
+    if (e.isDirectory()) walk(p); else if (/\.ts$/.test(e.name)) for (const m of fs.readFileSync(p, 'utf8').matchAll(TC)) out.add(m[0]);
+  } };
+  walk(dir); return out;
+}
+const testsDir = process.env.QA_TESTS_DIR || path.resolve(process.cwd(), 'tests');
+const yearlyIds = idsIn(path.join(testsDir, 'yearly'));
+const automatedIds = new Set<string>();
+for (const d of fs.existsSync(testsDir) ? fs.readdirSync(testsDir) : []) if (d !== 'yearly' && d !== 'setup') for (const id of idsIn(path.join(testsDir, d))) automatedIds.add(id);
+const catalog = loadCatalog();
+const covById = new Map([...cov.values()].map(c => [c.tcId, c]));
+const hasResult = (id: string) => results.some(r => r.tcId === id) || !['Not automated', 'Not run'].includes(covById.get(id)?.status || 'Not automated');
+const missing: string[] = [], notAutomated: string[] = [], yearlyOnly: string[] = [];
+const missingBugs: BugRow[] = [];
+for (const c of catalog.values()) {
+  if (hasResult(c.id)) continue;
+  if (automatedIds.has(c.id)) {
+    missing.push(c.id);
+    const why = 'The case is automated, but no job reported a result for it (its job did not finish, its report is missing, or the spec is not run by any workflow).';
+    results.push({ tcId: c.id, title: c.title, portal: c.portal, moduleId: c.moduleId, moduleName: c.moduleName, feature: c.feature, priority: c.priority, type: c.type,
+      docEnv: c.env, project: '(none)', status: 'Failed', durationMs: 0, retries: 0, failureKind: 'Error', summary: 'no result from any job', error: why,
+      location: '', preconditions: c.preconditions, steps: c.steps, expected: c.expected });
+    missingBugs.push({ bugId: `BUG-${c.id.replace(/^TC-/, '')}-NORESULT`, tcId: c.id, title: `${c.title}: no result from any job`.slice(0, 200), severity: severityFor(c.priority, c.type),
+      priority: c.priority, portal: c.portal, module: `${c.moduleId} ${c.moduleName}`.trim(), classification: 'Needs triage', preconditions: c.preconditions, steps: c.steps,
+      expected: c.expected, actual: why, location: '', environment: parts[0].data.run.baseUrl, status: 'New' });
+  } else if (yearlyIds.has(c.id)) yearlyOnly.push(c.id);
+  else notAutomated.push(c.id);
+}
+results.sort((a, b) => a.tcId.localeCompare(b.tcId));
+bugs.push(...missingBugs);
+const completeness: Completeness = { catalog: catalog.size, executed: catalog.size - missing.length - notAutomated.length - yearlyOnly.length, missing, notAutomated, yearlyOnly };
+console.log(`Completeness: ${completeness.catalog} documented cases · ${completeness.executed} with a result · ${missing.length} automated but missing · ${notAutomated.length} not automated · ${yearlyOnly.length} yearly-only`);
+
 const starts = parts.map(p => Date.parse(p.data.run.startedAt)), ends = parts.map(p => Date.parse(p.data.run.finishedAt));
 const first = parts[0].data.run;
 const run: ReportData['run'] = {
@@ -66,12 +108,13 @@ const run: ReportData['run'] = {
   overall: parts.some(p => p.data.run.overall !== 'passed') ? 'failed' : 'passed',
   setupErrors: notices,
 };
-const data: ReportData = { run, totals: totalsOf(results), results, bugs, coverage: [...cov.values()], history: [] };
+const data: ReportData = { run, totals: totalsOf(results), results, bugs, coverage: [...cov.values()], history: [], completeness };
 fs.writeFileSync(path.join(outDir, 'results.json'), JSON.stringify(data, null, 1));
 void (async () => {
   await writeExcel(data, path.join(outDir, 'test-report.xlsx'));
   writeBugReports(data, outDir);
   writeDashboard(data, path.join(outDir, 'dashboard.html'));
   const t = data.totals;
+  if (missing.length) { console.error(`::error::${missing.length} automated case(s) have no result in any job: ${missing.slice(0, 30).join(', ')}${missing.length > 30 ? ' …' : ''}`); process.exitCode = 1; }
   console.log(`Merged ${parts.length} report(s): ${t.total} tests · ${t.passed} passed · ${t.failed} failed · ${t.flaky} flaky · ${t.skipped} skipped · pass rate ${t.passRate}%`);
 })();

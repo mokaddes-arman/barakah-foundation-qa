@@ -86,9 +86,16 @@ jobs:
         if: always()
         working-directory: .
         run: |
+          # The job's report = results.json + the screenshots of its failed cases, per run folder. The final "bug report"
+          # job of main-push.yml merges these parts into one bug report.
           mkdir -p automation/shots
-          find automation/reports -path '*/evidence/*' -name '*.png' -exec cp -n {} automation/shots/ \; 2>/dev/null || true
-          echo "$(ls automation/shots | wc -l) screenshots collected"
+          for d in automation/reports/run-*; do
+            [ -f "$d/results.json" ] || continue
+            n=$(basename "$d"); mkdir -p "automation/shots/$n/evidence"
+            cp "$d/results.json" "automation/shots/$n/"
+            find "$d" -path '*/evidence/*' -name '*.png' -exec cp -n {} "automation/shots/$n/evidence/" \; 2>/dev/null || true
+          done
+          echo "$(find automation/shots -name '*.png' | wc -l) screenshots collected"
 
       - name: Upload screenshots
         if: always()

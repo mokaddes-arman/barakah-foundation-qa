@@ -78,6 +78,21 @@ export interface ReportData {
   bugs: BugRow[];
   coverage: CoverageRow[];
   history: Array<{ runId: string; finishedAt: string; totals: Totals }>;
+  /** Merged runs only: proof that every documented case is accounted for. */
+  completeness?: Completeness;
+}
+
+export interface Completeness {
+  /** Cases in docs/qa/04-test-cases. */
+  catalog: number;
+  /** Cases with a result (or proven by another case) in some job. */
+  executed: number;
+  /** Automated cases that NO job reported: filed as failed bugs (BUG-<id>-NORESULT). */
+  missing: string[];
+  /** Cases with no automated test at all (manual only): a coverage gap, listed so none is forgotten. */
+  notAutomated: string[];
+  /** Automated only by the yearly workflow (Dec 31 window): not expected in a push run. */
+  yearlyOnly: string[];
 }
 
 export function totalsOf(rows: Array<{ status: Status }>): Totals {

@@ -1,0 +1,182 @@
+name: QA main push
+
+# THE workflow that starts on every push to main (not for docs/notes-only pushes). Owner design 2026-12-14:
+#   session  >  four portal workflows IN PARALLEL (base site, donor, admin, org; inside each the jobs run one after another and
+#               each job shares its own report: results + screenshots of failed cases)
+#            >  lockout checks of the four portals (they lock QA accounts on purpose, so only after every portal is done)
+#            >  bug report (one merged bug report from every job's report; runs even when jobs failed)
+# The portal workflows (qa-base-site / qa-donor-portal / qa-admin-portal / qa-org-portal) are called from here; each can still be
+# started by hand to run one group. A newer push waits for the running one (shared QA accounts), it does not cancel it.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: qa-main-push
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write # only to save job reports to the qa-report-parts branch when the artifact quota blocks the upload
+
+jobs:
+  # Cheap preflight, once: stops the whole run early if the site is down or a required secret is missing (names only, never values).
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check the site and the required secrets
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          BASE_URL: https://barakahfoundationusa.com
+        run: |
+          missing=$(node -e '
+            const s = JSON.parse(process.env.SECRETS_JSON);
+            const need = ["ADMIN_USER","ADMIN_PASSWORD","ORG_EMAIL","DONOR_EMAIL","GMAIL_APP_PASSWORD"];
+            console.log(need.filter(k => !s[k]).join(" "));
+          ')
+          if [ -n "$missing" ]; then echo "::error::Missing repository secrets: $missing"; exit 1; fi
+          code=$(curl -s -o /dev/null -m 30 -w '%{http_code}' "$BASE_URL/") || code=000
+          echo "site answered HTTP $code"
+          [ "$code" -ge 200 ] && [ "$code" -lt 400 ] || { echo "::error::$BASE_URL is not reachable (HTTP $code)"; exit 1; }
+
+  base:
+    needs: session
+    uses: ./.github/workflows/qa-base-site.yml
+    with:
+      skip_lockout: 'yes'
+    secrets: inherit
+
+  donor:
+    needs: session
+    uses: ./.github/workflows/qa-donor-portal.yml
+    with:
+      skip_lockout: 'yes'
+    secrets: inherit
+
+  admin:
+    needs: session
+    uses: ./.github/workflows/qa-admin-portal.yml
+    with:
+      skip_lockout: 'yes'
+    secrets: inherit
+
+  org:
+    needs: session
+    uses: ./.github/workflows/qa-org-portal.yml
+    with:
+      skip_lockout: 'yes'
+    secrets: inherit
+
+  # After ALL four portals (a red portal does not stop this): the accounts they share must not be locked meanwhile.
+  lockout-base:
+    needs: [base, donor, admin, org]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/qa-lockout.yml
+    with: { portal: base, grep: 'TC-BS-', wait: 'no' }
+    secrets: inherit
+
+  lockout-donor:
+    needs: [lockout-base]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/qa-lockout.yml
+    with: { portal: donor, grep: 'TC-DP-', wait: 'no' }
+    secrets: inherit
+
+  lockout-admin:
+    needs: [lockout-donor]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/qa-lockout.yml
+    with: { portal: admin, grep: 'TC-AP-', wait: 'no' }
+    secrets: inherit
+
+  lockout-org:
+    needs: [lockout-admin]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/qa-lockout.yml
+    with: { portal: org, grep: 'TC-OP-', wait: 'no' }
+    secrets: inherit
+
+  bug-report:
+    name: bug report
+    needs: [session, base, donor, admin, org, lockout-base, lockout-donor, lockout-admin, lockout-org]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: automation
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Every job's report (results.json + screenshots of its failed cases) is an artifact named qa-<portal>-<type>-screenshots-N.
+      - name: Download the job reports
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: qa-*-screenshots-*
+          path: automation/parts
+
+      # Jobs whose artifact upload hit the storage quota saved their report on the git branch qa-report-parts instead.
+      - name: Add the reports kept on the fallback branch
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: |
+          tmp=$(mktemp -d)
+          if git clone -q --depth 1 --branch qa-report-parts "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tmp" 2>/dev/null && [ -d "$tmp/run-$RUN" ]; then
+            mkdir -p automation/parts
+            for d in "$tmp/run-$RUN"/*/; do n=$(basename "$d"); [ -d "automation/parts/$n" ] || cp -r "$d" "automation/parts/$n"; done
+            echo "added reports from the fallback branch"
+          else
+            echo "nothing on the fallback branch for this run"
+          fi
+          echo "$(ls automation/parts 2>/dev/null | wc -l) job reports in total"
+
+      # Fails when an automated case has no result in any job (a miss), after writing the report.
+      - name: Merge into one bug report
+        env:
+          QA_DOCS_DIR: ${{ github.workspace }}/docs/qa/04-test-cases
+        run: npm run report:merge -- parts bug-report-out -
+
+      - name: Bug report in the job summary
+        if: always()
+        run: |
+          if [ -f bug-report-out/bug-report.md ]; then
+            { echo "## Bug report"; echo; cat bug-report-out/bug-report.md; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No bug report was produced (no job report found)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the bug report
+        if: always()
+        id: upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: qa-bug-report-${{ github.run_number }}
+          path: automation/bug-report-out/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Fallback - save the bug report to branch qa-report-parts
+        if: always() && steps.upload.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/bug-report-out qa-bug-report-${{ github.run_number }}
