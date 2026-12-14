@@ -32,8 +32,7 @@ export function writeBugReports(data: ReportData, runDir: string) {
   md.push('**Classification.** *Product defect* = an assertion about the documented expected result failed. *Needs triage* = the test could not complete (timeout, missing element, network), so check whether the product or the test is at fault before filing.', '');
   if (!bugs.length) md.push('_No failures in this run._', '');
   // Cases nobody automated are tested by hand: listed in the same table, Source = Manual (owner decision 2026-12-14).
-  const covOf = new Map(data.coverage.map(c => [c.tcId, c]));
-  const manual = (data.completeness?.notAutomated || []).map(id => covOf.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+  const manual = data.completeness?.manual || [];
   md.push('| Source | Bug ID | Severity | Classification | Portal | Title |', '|---|---|---|---|---|---|');
   for (const b of bugs) md.push(`| CI | ${b.bugId} | ${b.severity} | ${b.classification} | ${b.portal} | ${b.title.replace(/\|/g, '/')} |`);
   for (const c of manual) md.push(`| Manual | MANUAL-${c.tcId.replace(/^TC-/, '')} | ${severityFor(c.priority, c.type)} | Manual test required | ${c.portal} | ${c.tcId} ${c.title.replace(/\|/g, '/')} (no automation: test by hand) |`);

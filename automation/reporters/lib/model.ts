@@ -91,6 +91,8 @@ export interface Completeness {
   missing: string[];
   /** Cases with no automated test at all (manual only): a coverage gap, listed so none is forgotten. */
   notAutomated: string[];
+  /** Details of the manual-only cases (shown beside the CI bugs). */
+  manual?: Array<{ tcId: string; title: string; portal: string; priority: string; type: string }>;
   /** Automated only by the yearly workflow (Dec 31 window): not expected in a push run. */
   yearlyOnly: string[];
 }

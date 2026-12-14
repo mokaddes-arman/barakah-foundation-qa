@@ -93,7 +93,8 @@ for (const c of catalog.values()) {
 }
 results.sort((a, b) => a.tcId.localeCompare(b.tcId));
 bugs.push(...missingBugs);
-const completeness: Completeness = { catalog: catalog.size, executed: catalog.size - missing.length - notAutomated.length - yearlyOnly.length, missing, notAutomated, yearlyOnly };
+const completeness: Completeness = { catalog: catalog.size, executed: catalog.size - missing.length - notAutomated.length - yearlyOnly.length, missing, notAutomated, yearlyOnly,
+  manual: notAutomated.map(id => { const c = catalog.get(id)!; return { tcId: id, title: c.title, portal: c.portal, priority: c.priority, type: c.type }; }) };
 console.log(`Completeness: ${completeness.catalog} documented cases · ${completeness.executed} with a result · ${missing.length} automated but missing · ${notAutomated.length} not automated · ${yearlyOnly.length} yearly-only`);
 
 const starts = parts.map(p => Date.parse(p.data.run.startedAt)), ends = parts.map(p => Date.parse(p.data.run.finishedAt));
