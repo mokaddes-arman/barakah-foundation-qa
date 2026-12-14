@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { BugRow, ReportData } from './model';
+import { BugRow, ReportData, severityFor } from './model';
 
 const SEV_ORDER = { Critical: 0, High: 1, Medium: 2, Low: 3 } as const;
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -31,8 +31,12 @@ export function writeBugReports(data: ReportData, runDir: string) {
   md.push(`- **Bugs:** ${bugs.length} (${defects} product defects, ${bugs.length - defects} need triage) · Critical ${count('Critical')} · High ${count('High')} · Medium ${count('Medium')} · Low ${count('Low')}`, '');
   md.push('**Classification.** *Product defect* = an assertion about the documented expected result failed. *Needs triage* = the test could not complete (timeout, missing element, network), so check whether the product or the test is at fault before filing.', '');
   if (!bugs.length) md.push('_No failures in this run._', '');
-  md.push('| Bug ID | Severity | Classification | Portal | Title |', '|---|---|---|---|---|');
-  for (const b of bugs) md.push(`| ${b.bugId} | ${b.severity} | ${b.classification} | ${b.portal} | ${b.title.replace(/\|/g, '/')} |`);
+  // Cases nobody automated are tested by hand: listed in the same table, Source = Manual (owner decision 2026-12-14).
+  const covOf = new Map(data.coverage.map(c => [c.tcId, c]));
+  const manual = (data.completeness?.notAutomated || []).map(id => covOf.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+  md.push('| Source | Bug ID | Severity | Classification | Portal | Title |', '|---|---|---|---|---|---|');
+  for (const b of bugs) md.push(`| CI | ${b.bugId} | ${b.severity} | ${b.classification} | ${b.portal} | ${b.title.replace(/\|/g, '/')} |`);
+  for (const c of manual) md.push(`| Manual | MANUAL-${c.tcId.replace(/^TC-/, '')} | ${severityFor(c.priority, c.type)} | Manual test required | ${c.portal} | ${c.tcId} ${c.title.replace(/\|/g, '/')} (no automation: test by hand) |`);
   md.push('');
   for (const b of bugs) {
     md.push(`## ${b.bugId}: ${b.title}`, '');
@@ -116,8 +120,9 @@ img{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:12p
 <div class="kpi"><b class="medium">${count('Medium')}</b><span>Medium</span></div>
 <div class="kpi"><b class="low">${count('Low')}</b><span>Low</span></div>
 </div>
-<table><thead><tr><th>Bug ID</th><th>Severity</th><th>Class</th><th>Portal</th><th>Title</th></tr></thead><tbody>
-${bugs.map(b => `<tr><td><a href="#${esc(b.bugId)}">${esc(b.bugId)}</a></td><td class="${b.severity.toLowerCase()}">${b.severity}</td><td>${b.classification}</td><td>${esc(b.portal)}</td><td>${esc(b.title)}</td></tr>`).join('') || '<tr><td colspan="5">No failures in this run.</td></tr>'}
+<table><thead><tr><th>Source</th><th>Bug ID</th><th>Severity</th><th>Class</th><th>Portal</th><th>Title</th></tr></thead><tbody>
+${bugs.map(b => `<tr><td>CI</td><td><a href="#${esc(b.bugId)}">${esc(b.bugId)}</a></td><td class="${b.severity.toLowerCase()}">${b.severity}</td><td>${b.classification}</td><td>${esc(b.portal)}</td><td>${esc(b.title)}</td></tr>`).join('') || '<tr><td colspan="5">No failures in this run.</td></tr>'}
+${manual.map(c => `<tr><td>Manual</td><td>MANUAL-${esc(c.tcId.replace(/^TC-/, ''))}</td><td class="${severityFor(c.priority, c.type).toLowerCase()}">${severityFor(c.priority, c.type)}</td><td>Manual test required</td><td>${esc(c.portal)}</td><td>${esc(c.tcId)} ${esc(c.title)} (no automation: test by hand)</td></tr>`).join('')}
 </tbody></table>
 ${cards}
 ${cm ? `<h2>Coverage: every documented case accounted for</h2><ul><li>Documented cases: ${cm.catalog} · with a result: ${cm.executed} · automated but missing (filed as bugs): ${cm.missing.length} · not automated (manual only): ${cm.notAutomated.length} · yearly workflow only: ${cm.yearlyOnly.length}</li>${cm.missing.length ? `<li>Missing results: ${esc(cm.missing.join(', '))}</li>` : ''}${cm.notAutomated.length ? `<li>No automation yet (coverage gap): ${esc(cm.notAutomated.join(', '))}</li>` : ''}${cm.yearlyOnly.length ? `<li>Run only by the yearly workflow: ${esc(cm.yearlyOnly.join(', '))}</li>` : ''}</ul>` : ''}

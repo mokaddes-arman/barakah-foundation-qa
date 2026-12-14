@@ -157,7 +157,7 @@ jobs:
         if: always()
         run: |
           if [ -f bug-report-out/bug-report.md ]; then
-            { echo "## Bug report"; echo; cat bug-report-out/bug-report.md; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "## Bug report"; echo; head -c 900000 bug-report-out/bug-report.md; } >> "$GITHUB_STEP_SUMMARY" # the summary limit is 1 MiB; the full report is in the artifact
           else
             echo "No bug report was produced (no job report found)." >> "$GITHUB_STEP_SUMMARY"
           fi
