@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 import { env } from './src/config/env';
 import { ADMIN_STATE, DONOR_STATE, ORG_STATE, REPORTS_DIR } from './src/config/paths';
@@ -15,6 +16,13 @@ if (!process.env.QA_RUN_ID) {
 }
 const RUN_DIR = path.join(REPORTS_DIR, process.env.QA_RUN_ID);
 
+// Speed groups (owner request 2026-12-16): the slow read-only cases (slow-cases.json, built by scripts/build-slow-cases.cjs) run in a LATER
+// group of their portal. QA_SPEED=fast skips them (the per-type quick groups), QA_SPEED=slow runs only them; unset = everything.
+// A type tag given with --grep on the command line is combined with grepInvert from here, so fast + @Functional works.
+const slowIds = Object.keys(JSON.parse(fs.readFileSync(path.join(__dirname, "slow-cases.json"), "utf8")).cases);
+const slowRe = slowIds.length ? new RegExp("\\b(" + slowIds.join("|") + ")(?!\\d)") : null;
+const speed = process.env.QA_SPEED;
+
 export default defineConfig({
   testDir: './tests',
   outputDir: path.join(RUN_DIR, 'artifacts'),
@@ -26,6 +34,8 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 3,
   // Owner decision 2026-12-14: no retries. A case that fails once is reported as failed (never "flaky"); a skipped case is reported as failed too (reporters/qa-reporter.ts).
   retries: 0,
+  ...(slowRe && speed === "fast" ? { grepInvert: slowRe } : {}),
+  ...(slowRe && speed === "slow" ? { grep: slowRe } : {}),
   forbidOnly: !!process.env.CI,
   reporter: [
     ['list'],

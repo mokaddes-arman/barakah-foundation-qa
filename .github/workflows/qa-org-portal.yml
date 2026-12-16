@@ -20,7 +20,7 @@ on:
       group:
         description: 'Which group to run'
         type: choice
-        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, write-org-portal, write-org-lifecycle]
+        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, Slow, write-org-portal, write-org-lifecycle]
         default: all
 
 # Per portal, so the four portals never wait for each other. A new run waits for the running one of the SAME portal.
@@ -39,6 +39,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Functional
+      speed: fast
     secrets: inherit
 
   security:
@@ -49,6 +50,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Security
+      speed: fast
     secrets: inherit
 
   integration:
@@ -59,6 +61,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Integration
+      speed: fast
     secrets: inherit
 
   accessibility:
@@ -69,6 +72,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Accessibility
+      speed: fast
     secrets: inherit
 
   ui:
@@ -79,6 +83,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: UI
+      speed: fast
     secrets: inherit
 
   validation:
@@ -89,6 +94,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Validation
+      speed: fast
     secrets: inherit
 
   edge:
@@ -99,6 +105,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Edge
+      speed: fast
     secrets: inherit
 
   api:
@@ -109,6 +116,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: API
+      speed: fast
     secrets: inherit
 
   responsive:
@@ -119,6 +127,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Responsive
+      speed: fast
     secrets: inherit
 
   negative:
@@ -129,6 +138,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Negative
+      speed: fast
     secrets: inherit
 
   seo:
@@ -139,6 +149,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: SEO
+      speed: fast
     secrets: inherit
 
   performance:
@@ -149,6 +160,7 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Performance
+      speed: fast
     secrets: inherit
 
   audit:
@@ -159,10 +171,23 @@ jobs:
       portal: org
       projects: '--project=org'
       tag: Audit
+      speed: fast
+    secrets: inherit
+
+  # Slow cases (slow-cases.json: email waits, long polls, heavy pages) of this portal: one LATER group, after every quick type group.
+  slow:
+    needs: audit
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Slow') }}
+    uses: ./.github/workflows/qa-category.yml
+    with:
+      portal: org
+      projects: '--project=org'
+      tag: Slow
+      speed: slow
     secrets: inherit
 
   w-org-portal:
-    needs: audit
+    needs: slow
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-org-portal') }}
     uses: ./.github/workflows/qa-write-part.yml
     with:

@@ -15,8 +15,13 @@ on:
         type: string
         required: true
       tag:
+        description: 'Type tag (Functional...) or Slow (the slow-cases.json group: no tag filter)'
         type: string
         required: true
+      speed:
+        description: 'fast = skip the slow cases (quick groups), slow = only the slow cases'
+        type: string
+        default: fast
 
 permissions:
   contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
@@ -24,7 +29,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 45 # one type tag is at most ~90 tests (~15 min)
+    timeout-minutes: 60 # a quick type group is ~15 min at most; the slow group of a portal ~35 min
     defaults:
       run:
         working-directory: automation
@@ -32,6 +37,7 @@ jobs:
       CI: 'true'
       QA_ACCOUNT_RUN: ${{ github.run_id }}${{ github.run_attempt }} # stamp of the new per-run QA donors (+alias accounts of the QA Gmail)
       QA_PORTAL: ${{ inputs.portal }}
+      QA_SPEED: ${{ inputs.speed }} # see playwright.config.ts + automation/slow-cases.json
     steps:
       - uses: actions/checkout@v4
 
@@ -63,7 +69,9 @@ jobs:
 
       - name: Run suite
         id: tests
-        run: npx playwright test ${{ inputs.projects }} --grep "@${{ inputs.tag }}\b" --pass-with-no-tests
+        run: |
+          if [ "${{ inputs.speed }}" = slow ]; then npx playwright test ${{ inputs.projects }} --pass-with-no-tests
+          else npx playwright test ${{ inputs.projects }} --grep "@${{ inputs.tag }}\b" --pass-with-no-tests; fi
 
       - name: Job summary
         if: always()
