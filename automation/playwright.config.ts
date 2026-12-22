@@ -22,6 +22,15 @@ const RUN_DIR = path.join(REPORTS_DIR, process.env.QA_RUN_ID);
 const slowIds = Object.keys(JSON.parse(fs.readFileSync(path.join(__dirname, "slow-cases.json"), "utf8")).cases);
 const slowRe = slowIds.length ? new RegExp("\\b(" + slowIds.join("|") + ")(?!\\d)") : null;
 const speed = process.env.QA_SPEED;
+// Regression skips (owner decision 2026-12-22, QA_SKIP=regression in the CI type jobs): the slow cases, every P3 case and the cases whose bug
+// was rated Low in the last report (ci/low-severity.json). They are reported as "Skipped on purpose" by the merge (reporters/merge-reports.ts).
+// The one-time last-failures workflow does not set QA_SKIP, so it re-checks the P3 / Low-severity failures too.
+const lowIds: string[] = process.env.QA_SKIP === 'regression' ? JSON.parse(fs.readFileSync(path.join(__dirname, 'ci', 'low-severity.json'), 'utf8')).ids : [];
+const skipRes: RegExp[] = process.env.QA_SKIP === 'regression'
+  ? [...(slowRe ? [slowRe] : []), /@P3\b/, ...(lowIds.length ? [new RegExp('\\b(' + lowIds.join('|') + ')(?!\\d)')] : [])]
+  : [];
+// QA_NO_SHOTS=1 (CI, owner request 2026-12-22): no screenshots and no traces; the reports are results only.
+const noShots = process.env.QA_NO_SHOTS === '1';
 
 export default defineConfig({
   testDir: './tests',
@@ -34,7 +43,7 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 3,
   // Owner decision 2026-12-14: no retries. A case that fails once is reported as failed (never "flaky"); a skipped case is reported as failed too (reporters/qa-reporter.ts).
   retries: 0,
-  ...(slowRe && speed === "fast" ? { grepInvert: slowRe } : {}),
+  ...(skipRes.length ? { grepInvert: skipRes } : slowRe && speed === "fast" ? { grepInvert: slowRe } : {}),
   ...(slowRe && speed === "slow" ? { grep: slowRe } : {}),
   forbidOnly: !!process.env.CI,
   reporter: [
@@ -44,9 +53,9 @@ export default defineConfig({
   ],
   use: {
     baseURL: env.BASE_URL,
-    trace: 'retain-on-failure',
-    // QA_SCREENSHOTS=1 (the CI portal workflows): a screenshot at the end of EVERY test; the reports are screenshots only.
-    screenshot: process.env.QA_SCREENSHOTS === '1' ? 'on' : 'only-on-failure',
+    trace: noShots ? 'off' : 'retain-on-failure',
+    // QA_SCREENSHOTS=1: a screenshot at the end of EVERY test. QA_NO_SHOTS=1 (CI since 2026-12-22): none at all.
+    screenshot: noShots ? 'off' : process.env.QA_SCREENSHOTS === '1' ? 'on' : 'only-on-failure',
     video: 'off',
     actionTimeout: 15_000,
     navigationTimeout: 30_000,

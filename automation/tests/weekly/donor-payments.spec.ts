@@ -11,6 +11,8 @@ import { AdminPage, DonationsPage, RefundForm, clickAndSave, deactivateProbeSpon
 import { hasStripeSandbox, stripe, type StripeInvoice } from '../../src/utils/stripe';
 import { hasMailbox, searchMail } from '../../src/utils/mail';
 import { failIf } from '../../src/utils/blocked';
+import { adHocAccount } from '../../src/config/accounts';
+import { ensureVerifiedDonor } from '../../src/support/donor-accounts';
 
 /**
  * WEEKLY, Stripe SANDBOX gifts as the QA donor (owner decision 2026-12-09, NOTES Section 10): every gift this file pays
@@ -104,6 +106,18 @@ async function mustSettle(page: Page, dn: string, ms = 180_000): Promise<Donatio
   evidence(`${dn} still ${d?.status ?? 'missing'} after ${ms / 1000}s; ${why}`);
   throw new Error(`${dn} paid in Stripe but still ${d?.status ?? 'missing'} in the ledger after ${ms / 1000}s (${why}); listed for the teardown carry-over`);
 }
+/**
+ * A gift an EARLIER case paid, needed recorded by this case (owner decision 2026-12-17/21): if the earlier case gave up waiting for
+ * the webhook (NOTES O40), wait once more here; still not recorded = mustSettle() fails this case as the product defect it is,
+ * instead of "Not run / blocked". Blocked only when no gift was paid at all.
+ */
+async function recordedGift(page: Page, kind: string, flagKey: string, paidBy: string): Promise<DonationDetail> {
+  const g = gift(kind);
+  failIf(!g, `Blocked: ${paidBy} did not pay its gift`);
+  const d = await mustSettle(page, g!.dn, flag(flagKey) === '1' ? 30_000 : 90_000);
+  flag(flagKey, '1');
+  return d;
+}
 /** Full refund through the admin ledger form; waits for the refund row. */
 async function refund(a: Page, dn: string, why: string): Promise<{ before: Record<string, number>; after: Record<string, number>; d0: DonationDetail; d: DonationDetail }> {
   expect(dn, 'never refund the Enhanced-access gift').not.toBe(KEEP);
@@ -135,9 +149,11 @@ async function donorRow(a: Page, email: string): Promise<string> {
   return (await row.count()) ? (await row.innerText()).replace(/\s+/g, ' ').trim() : '';
 }
 /** The recurring card that contains `text` and has Pause/Resume/Cancel controls. */
+// Newest gift first: older runs leave gifts stuck in "pending" at the bottom, so .last() read the wrong card (2026-12-16).
+// A single card holds exactly one "$"; the list around the cards holds one per gift.
 function recurringCard(p: Page, text: RegExp): Locator {
-  return p.locator('main :is(li, article, section, div)').filter({ hasText: text })
-    .filter({ has: p.getByRole('button', { name: /^(Pause|Resume|Cancel at period end)$/ }) }).last();
+  return p.locator('main :is(li, article, section, div)').filter({ hasText: text }).filter({ hasText: /^[^$]*\$[^$]*$/ })
+    .filter({ has: p.getByRole('button', { name: /^(Pause|Resume|Cancel at period end)$/ }) }).first();
 }
 
 test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
@@ -180,11 +196,36 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
     await a.close(); await ctx.close();
   });
 
-  test(...tc('TC-DP-07-006', 'the run\'s $1 Zakat gift (doc: $100): receipt shows the full $1.00, not the net credited amount'), async ({ browser }) => {
-    const z = gift('zakat');
-    failIf(!z || flag('zakatSettled') !== '1', 'Blocked: the Zakat gift was not paid or not recorded (TC-DP-06-007)');
+  test(...tc('TC-DP-09-009', 'a dedicated verified QA donor with one-time gifts only (+qa-onetime-donor): $1 one-time Education, then Recurring must show its empty state; the gift is refunded in-test'), async ({ browser }) => {
+    test.setTimeout(12 * 60_000); // first run also registers and verifies the donor over IMAP
+    const acct = adHocAccount('qa-onetime-donor', 'donor', 'QA One-time Donor');
+    await ensureVerifiedDonor(browser, acct);
+    const ctx = await browser.newContext({ storageState: acct.state, baseURL: env.BASE_URL });
+    const page = await ctx.newPage();
     const a = await adminCtx(browser);
-    const d = (await donationDetail(a.page, z!.dn))!;
+    const recurring = async () => { await page.goto('/portal/recurring'); await page.waitForLoadState('load'); return (await page.locator('main').innerText()).replace(/\s+/g, ' '); };
+    try {
+      const before = await recurring();
+      expect(before, 'the dedicated donor has no recurring gift (one-time gifts only)').toMatch(/No recurring gifts/);
+      const { dn } = await pay(page, { cause: 'Education', amount: '1', frequency: 'One-Time', name: acct.name, email: acct.email }, 'onetime');
+      await mustSettle(a.page, dn); // paid but not recorded (O40) = this case fails as the product defect it is
+      const row = await portalRow(page, dn);
+      const after = await recurring();
+      evidence(`${dn}: Donations row "${row.slice(0, 90)}"; Recurring: "${after.slice(after.indexOf('Recurring gifts'), after.indexOf('Recurring gifts') + 160)}"`);
+      expect(row, 'the one-time gift is in the donor\'s Donations').not.toBe('');
+      expect(after, 'Recurring shows its empty state').toMatch(/No recurring gifts/);
+      expect(after, 'the one-time gift is not listed under Recurring').not.toMatch(/Education — \$1\.00/);
+    } finally {
+      const g = gift('onetime');
+      if (g && !g.refunded) { const d = await donationDetail(a.page, g.dn); if (d && d.credited > 0) await refund(a.page, g.dn, 'donor-payments refund (one-time-only donor)'); }
+      await a.close(); await ctx.close();
+    }
+  });
+
+  test(...tc('TC-DP-07-006', 'the run\'s $1 Zakat gift (doc: $100): receipt shows the full $1.00, not the net credited amount'), async ({ browser }) => {
+    const a = await adminCtx(browser);
+    const d = await recordedGift(a.page, 'zakat', 'zakatSettled', 'TC-DP-06-007'); // not recorded (O40) = this case fails
+    const z = gift('zakat');
     const { ctx, page } = await donorCtx(browser);
     await page.goto(`/portal/receipts/${uuidOf(d)}`); await page.waitForLoadState('load');
     const receipt = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
@@ -196,9 +237,9 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-DP-13-004', 'admin full refund of the run\'s Zakat gift: portal Refunded, fund debited, verified activity, Audit Trail'), async ({ browser }) => {
-    const z = gift('zakat');
-    failIf(!z || flag('zakatSettled') !== '1', 'Blocked: the Zakat gift was not recorded (TC-DP-06-007)');
     const a = await adminCtx(browser);
+    await recordedGift(a.page, 'zakat', 'zakatSettled', 'TC-DP-06-007'); // not recorded (O40) = this case fails
+    const z = gift('zakat');
     const r = await refund(a.page, z!.dn, 'donor-payments refund (Zakat)');
     evidence(`refunds: ${r.d.refunds.slice(0, 160)}; Zakat ${r.before.Zakat} → ${r.after.Zakat} (credited ${r.d0.credited}); status ${r.d.status}`);
     expect(r.d.refunds, 'refund row').not.toMatch(/No refund rows/);
@@ -429,10 +470,11 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-DP-13-009', 'per-run guest alias: $999.99 then $1 more in the same year (doc: $999 + $1); admin flag, the donor has no portal login'), async ({ browser }) => {
-    failIf(flag('std999Settled') !== '1', 'Blocked: the $999.99 gift was not recorded (TC-AP-03-007)');
     const g = await guestCtx(browser);
     const a = await adminCtx(browser);
+    await recordedGift(a.page, 'std999', 'std999Settled', 'TC-AP-03-007');
     const std = flag('std')!;
+    if (!flag('stdRow999')) flag('stdRow999', await donorRow(a.page, std)); // recorded only now: the row before the top-up
     const { dn } = await pay(g.page, { cause: 'General', amount: '1', frequency: 'One-Time', name: 'QA Standard Donor', email: std }, 'std1');
     await mustSettle(a.page, dn);
     flag('std1Settled', '1');
@@ -445,21 +487,34 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
     await a.close(); await g.ctx.close();
   });
 
-  test(...tc('TC-AP-03-006', 'same donor as TC-DP-13-009: $999.99 + $1 completed in one year (doc: $600 + $400)'), async () => {
-    failIf(!flag('stdRow1000'), 'Blocked: TC-DP-13-009 did not run');
-    evidence(`donor row: ${flag('stdRow1000')!.replace(flag('std')!, '<std>')}`);
-    expect(flag('stdRow1000'), 'flagged "enhanced impact access"').toMatch(/Yes —/);
+  /** The standard donor's admin row after the $1 top-up: from TC-DP-13-009, or read now when that case failed (its gifts are re-checked here). */
+  async function rowAt1000(browser: Browser): Promise<string> {
+    if (flag('stdRow1000')) return flag('stdRow1000')!;
+    const a = await adminCtx(browser);
+    try {
+      await recordedGift(a.page, 'std999', 'std999Settled', 'TC-AP-03-007');
+      await recordedGift(a.page, 'std1', 'std1Settled', 'TC-DP-13-009');
+      return await donorRow(a.page, flag('std')!);
+    } finally { await a.close(); }
+  }
+
+  test(...tc('TC-AP-03-006', 'same donor as TC-DP-13-009: $999.99 + $1 completed in one year (doc: $600 + $400)'), async ({ browser }) => {
+    const row = await rowAt1000(browser);
+    evidence(`donor row: ${row.replace(flag('std')!, '<std>')}`);
+    expect(row, 'flagged "enhanced impact access"').toMatch(/Yes —/);
   });
 
-  test(...tc('TC-BS-05-041', 'threshold half from TC-DP-13-009 (below → not enhanced, ≥ $1,000 → enhanced); Zakat half from TC-DP-13-007'), async () => {
-    failIf(!flag('stdRow1000'), 'Blocked: TC-DP-13-009 did not run');
+  test(...tc('TC-BS-05-041', 'threshold half from TC-DP-13-009 (below → not enhanced, ≥ $1,000 → enhanced); Zakat half from TC-DP-13-007'), async ({ browser }) => {
+    const row = await rowAt1000(browser);
+    expect(flag('stdRow999'), 'the $999.99 row was read').toBeTruthy();
     expect(flag('stdRow999')).not.toMatch(/Yes —|Enhanced/);
-    expect(flag('stdRow1000')).toMatch(/Yes —/);
+    expect(row).toMatch(/Yes —/);
   });
 
   test(...tc('TC-DP-13-014', 'refund the $1 gift so the year drops to $999.99: access revoked, or kept consistently'), async ({ browser }) => {
-    failIf(flag('std1Settled') !== '1', 'Blocked: the $1 top-up was not recorded (TC-DP-13-009)');
     const a = await adminCtx(browser);
+    await recordedGift(a.page, 'std999', 'std999Settled', 'TC-AP-03-007');
+    await recordedGift(a.page, 'std1', 'std1Settled', 'TC-DP-13-009');
     const std = flag('std')!;
     await refund(a.page, gift('std1')!.dn, 'donor-payments refund (threshold top-up)');
     let row = '';
@@ -607,11 +662,22 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
     await a.close(); await ctx.close();
   });
 
+  /** The crediting Stripe event of TC-BS-05-034's gift; when that case gave up on the webhook, its gift is re-checked here (O40 = this case fails). */
+  async function webhookEvent(page: Page): Promise<string> {
+    if (flag('webhookEvt')) return flag('webhookEvt')!;
+    const d = await recordedGift(page, 'webhook', 'webhookSettled', 'TC-BS-05-034');
+    const evt = d.events.match(/evt_\w+/)?.[0];
+    expect(evt, 'the crediting Stripe event is listed under Payment events').toBeTruthy();
+    flag('webhookEvt', evt!); flag('webhookEvtCreated', String((await stripe.event(evt!)).created));
+    return evt!;
+  }
+
   test(...tc('TC-BS-05-060', 'the same event re-sent again ≥ 5 min after it was created; Stripe re-signs a re-delivery, so this checks the "accepted only idempotently" half (a stale signature needs the webhook secret: manual)'), async ({ browser }) => {
-    const evt = flag('webhookEvt'); const w = gift('webhook');
-    failIf(!evt || !w, 'Blocked: TC-BS-05-034 did not record its event');
-    test.setTimeout(12 * 60_000); // waits out the 5-minute tolerance, then refunds
+    failIf(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to re-send the event');
+    const w = gift('webhook');
+    test.setTimeout(14 * 60_000); // waits out the 5-minute tolerance, then refunds
     const a = await adminCtx(browser);
+    const evt = await webhookEvent(a.page);
     const wait = Number(flag('webhookEvtCreated')) * 1000 + 5 * 60_000 + 5000 - Date.now();
     if (wait > 0) await a.page.waitForTimeout(wait);
     const d0 = (await donationDetail(a.page, w!.dn))!;
@@ -633,9 +699,16 @@ test.describe('Donor payments (QA donor, sandbox, refunded in-test)', () => {
   });
 
   test(...tc('TC-AP-04-014', 'the run\'s gift, now Refunded (terminal): its checkout.session.completed re-sent; listed under Ignored terminal events, gift not re-credited'), async ({ browser }) => {
-    const evt = flag('webhookEvt'); const w = gift('webhook');
-    failIf(!evt || flag('webhookRefunded') !== '1', 'Blocked: the webhook gift was not refunded (TC-BS-05-060)');
+    failIf(!hasStripeSandbox(), 'Blocked: needs the Stripe sandbox key to re-send the event');
+    test.setTimeout(6 * 60_000);
+    const w = gift('webhook');
     const a = await adminCtx(browser);
+    const evt = await webhookEvent(a.page);
+    if (flag('webhookRefunded') !== '1') { // TC-BS-05-060 did not get to its refund: refund here, the case needs a terminal gift
+      const r = await refund(a.page, w!.dn, 'donor-payments refund (webhook idempotency gift)');
+      flag('webhookRefunded', /No refund rows/.test(r.d.refunds) ? '0' : '1');
+      expect(flag('webhookRefunded'), `${w!.dn} refunded (terminal) before the replay`).toBe('1');
+    }
     const d0 = (await donationDetail(a.page, w!.dn))!;
     const before = await fundBalances(a.page);
     await stripe.resendEvent(evt!, (await stripe.webhookEndpointFor(WEBHOOK_URL)).id);

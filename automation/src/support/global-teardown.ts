@@ -6,7 +6,7 @@ import { env } from '../config/env';
 import { hasStripeSandbox, isAutomationAlias, stripe } from '../utils/stripe';
 import { ADMIN_STATE, CARRY_DIR } from '../config/paths';
 import { QA_FLOAT } from '../data/float';
-import { clickAndSave, donationDetail, RefundForm, refundQaGifts, deactivateProbeSponsorships, declineProbeProfileChange, RecipientDetailPage, restoreQaChild, retireProbeBeneficiaries, RecipientsPage, resolveProbeTickets, returnProbeSubmissions, returnProbeUpdates, reviewProbeDocuments } from '../pages/admin/AdminPages';
+import { PROBE_PROFILE_CHANGE, clickAndSave, donationDetail, RefundForm, refundQaGifts, deactivateProbeSponsorships, declineProbeProfileChange, RecipientDetailPage, restoreQaChild, retireProbeBeneficiaries, RecipientsPage, resolveProbeTickets, returnProbeSubmissions, returnProbeUpdates, reviewProbeDocuments } from '../pages/admin/AdminPages';
 
 /**
  * Runs once after the whole run. Safety net for the weekly org-write project:
@@ -59,9 +59,17 @@ export default async function globalTeardown() {
       const candidates = rows.filter(r => r.href && (r.text.includes('QA Test Organization') || r.text.includes(`QA Reg ${stamp}`)) && !/ Rejected /.test(r.text) && !/SP-62D428DF|SP-36F302C6/.test(r.text));
       const bns: string[] = [];
       for (const r of candidates) {
-        await page.goto(r.href); await page.waitForLoadState('load');
-        await page.getByText('Public story').first().waitFor({ timeout: 20_000 }).catch(() => undefined); // detail streams in
-        if ((await page.locator('main').innerText()).includes(mark)) bns.push(r.text.match(/BN-[0-9A-F]{8}/)?.[0] ?? '');
+        // Up to 3 reads: one slow page or 522 must not stop the retiring of the run's published children (2026-12-18).
+        let text: string | null = null;
+        for (let i = 0; i < 3 && text === null; i++) {
+          if (i) await page.waitForTimeout(20_000);
+          text = await page.goto(r.href).then(async () => {
+            await page.getByText('Public story').first().waitFor({ timeout: 20_000 }).catch(() => undefined); // detail streams in
+            return page.locator('main').innerText();
+          }).catch(() => null);
+        }
+        if (text === null) throw new Error(`${r.href} could not be read in 3 tries`);
+        if (text.includes(mark)) bns.push(r.text.match(/BN-[0-9A-F]{8}/)?.[0] ?? '');
       }
       const ids = bns.filter(Boolean);
       // Retire first: a retired beneficiary's sponsorship is listed under "Needs review" with its BN (under "Active &
@@ -73,12 +81,12 @@ export default async function globalTeardown() {
       if (s.href) subs.push(...await returnProbeSubmissions(page, `QA Reg ${stamp}`, mark));
       console.log(`[teardown] lifecycle: beneficiaries ${ids.join(', ') || '-'} (${retired.changed} retired), sponsorships set inactive: ${sps}, submissions returned: ${subs.join(', ') || '-'}`);
     });
-    // Temporary admin users from this run (qa_tmp_, qa_tmpx_, qa_tmpm_ (MFA), qa_short_ + <short>) → soft delete; Finance → default.
+    // Temporary admin users from this run (qa_tmp_, qa_tmpx_, qa_tmpm_ (MFA), qa_tmps_ (Super Admin), qa_tmpe_, qa_short_ + <short>) → soft delete; Finance → default.
     await step('temporary admin users', async () => {
       const short = stamp.slice(-8);
       for (let i = 0; i < 6; i++) {
         await page.goto('/admin/users'); await page.waitForLoadState('load');
-        const edit = page.locator('main tr').filter({ hasText: new RegExp(`@qa_(tmp|tmpx|tmpm|short)_${short}`) }).first().locator('a[href$="/edit"]');
+        const edit = page.locator('main tr').filter({ hasText: new RegExp(`@qa_(tmp|tmpx|tmpm|tmps|tmpe|short)_${short}`) }).first().locator('a[href$="/edit"]');
         if (!(await edit.count())) break;
         await page.goto((await edit.getAttribute('href'))!);
         await page.locator('main form', { has: page.getByRole('button', { name: 'Delete' }) }).getByRole('button', { name: 'Delete' }).click();
@@ -150,7 +158,7 @@ export default async function globalTeardown() {
       const hrefA = await r.detailHrefFor(env.ORG_LEGAL_NAME);
       const docs = hrefA ? await reviewProbeDocuments(page, hrefA, new RegExp(`weekly-${stamp}`)) : 0;
       const updates = await returnProbeUpdates(page, `[weekly-${stamp}]`);
-      const change = hrefA ? await declineProbeProfileChange(page, hrefA, `weekly-${stamp}`) : false;
+      const change = hrefA ? await declineProbeProfileChange(page, hrefA, PROBE_PROFILE_CHANGE) : false;
       console.log(`[teardown] submissions returned: ${subs.join(', ') || '-'}; tickets resolved: ${tickets.join(', ') || '-'}; documents reviewed: ${docs}; updates returned: ${updates}; profile change declined: ${change}`);
     });
     // Sandbox payments (tests/weekly/payments.spec.ts): full-refund every confirmed gift of the automation aliases

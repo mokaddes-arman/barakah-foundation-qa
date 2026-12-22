@@ -42,6 +42,8 @@ export interface ResultRow {
   /** Values a test recorded at runtime (thresholds, messages, timings) via annotations of type "evidence". */
   evidence?: string;
   skipReason?: string;
+  /** Other documented cases this test also proves (tc(id, note, covers)); the merge gives each its own row. */
+  covers?: string[];
 }
 
 export interface BugRow {
@@ -121,7 +123,13 @@ export interface CoverageRow {
   automated: boolean; status: Status | 'Not automated';
 }
 
-export interface Totals { total: number; passed: number; failed: number; flaky: number; skipped: number; notRun: number; passRate: number }
+export interface Totals {
+  total: number; passed: number; failed: number; flaky: number; skipped: number; notRun: number; passRate: number;
+  /** Merged report only: documented cases with no automation (manual-only). total then counts CASES (= the catalog). */
+  manual?: number;
+  /** Merged report only: automated cases that only the yearly workflow runs (their result exists only in the year-end window). Counted as automated. */
+  yearly?: number;
+}
 
 export interface ReportData {
   run: RunInfo;
@@ -147,6 +155,17 @@ export interface Completeness {
   manual?: Array<{ tcId: string; title: string; portal: string; priority: string; type: string }>;
   /** Automated only by the yearly workflow (Dec 31 window): not expected in a push run. */
   yearlyOnly: string[];
+  /** Automated cases left out of this run on purpose (QA_SKIP_RULES: slow, P3, Low-severity, lockout, record-creating flows): status Skipped. */
+  skippedOnPurpose?: string[];
+  /** Last-failures re-check: cases that could not run alone (need data from an earlier case): status Not run, no bug. */
+  notRechecked?: string[];
+}
+
+/** One line for reports: per-run totals count tests; merged totals count documented cases (see Totals.manual). */
+export function resultLine(t: Totals): string {
+  if (t.manual === undefined) return `${t.total} tests · ${t.passed} passed · ${t.failed} failed · ${t.flaky} flaky · ${t.skipped} skipped`;
+  const y = t.yearly || 0;
+  return `${t.total} documented cases · ${t.total - t.manual} automated: ${t.total - t.manual - y - t.skipped - t.notRun} run (${t.passed} passed · ${t.failed} failed · ${t.flaky} flaky) · ${t.skipped} skipped on purpose${t.notRun ? ` · ${t.notRun} not re-checked` : ''}${y ? ` + ${y} yearly case (result only on Dec 31 evening ET)` : ''} · ${t.manual} manual-only`;
 }
 
 export function totalsOf(rows: Array<{ status: Status }>): Totals {

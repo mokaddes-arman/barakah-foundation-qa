@@ -67,7 +67,12 @@ export async function writeExcel(data: ReportData, file: string) {
       if (Number(row[2]) > 0) fill(r.getCell(3), STATUS_FILL.Passed);
     }
   };
-  section('Overall', [totalsRow('All automated tests', data.totals)]);
+  const t0 = data.totals;
+  section('Overall', t0.manual === undefined ? [totalsRow('All automated tests', t0)]
+    : [totalsRow('Automated cases run', { ...t0, total: t0.total - t0.manual - (t0.yearly || 0) }),
+       ...(t0.yearly ? [['Automated yearly case (result only on Dec 31 evening ET)', t0.yearly, '', '', '', '', '']] : []),
+       ['Manual-only (no automation)', t0.manual, '', '', '', '', ''],
+       ['All documented cases', t0.total, t0.passed, t0.failed, t0.flaky, t0.skipped + t0.notRun, t0.passRate / 100]]);
   section('By portal', groupTotals(data.results, r => r.portal).map(([k, t]) => totalsRow(k, t)));
   section('By priority', groupTotals(data.results, r => r.priority || '—').map(([k, t]) => totalsRow(k, t)));
   section('By test type', groupTotals(data.results, r => r.type || '—').map(([k, t]) => totalsRow(k, t)));

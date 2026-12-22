@@ -4,7 +4,7 @@ import { env } from '../../src/config/env';
 import { ADMIN_STATE, ORG_B_STATE } from '../../src/config/paths';
 import { orgPage } from '../../src/support/sessions';
 import { OrgChildrenPage, OrgLoginPage, OrgProfilePage, OrgRegisterPage, OrgUpdatesPage } from '../../src/pages/org/OrgPages';
-import { AdminPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
+import { AdminPage, declineProbeProfileChange, PROBE_PROFILE_CHANGE, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
 import { fakeJpg, pdf, xssSvg } from '../../src/data/files';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
 import { failIf } from '../../src/utils/blocked';
@@ -39,7 +39,8 @@ async function captureRegister(browser: Browser, email: string, legalName: strin
 async function closeIfCreated(browser: Browser, rowMarker: string): Promise<string | undefined> {
   const a = await admin(browser);
   const r = new RecipientsPage(a.page); await r.open();
-  const link = a.page.locator('main a[href^="/admin/recipients/"]', { hasText: rowMarker }).first();
+  // The marker may be the contact name, which is in the row but not in the link text (the link is the legal name).
+  const link = a.page.locator('main tbody tr', { hasText: rowMarker }).first().locator('a[href^="/admin/recipients/"]').first();
   let ro: string | undefined;
   if (await link.count()) {
     const d = new RecipientDetailPage(a.page, (await link.getAttribute('href'))!); await d.open();
@@ -88,16 +89,36 @@ test.describe('OP-01 Registration edge cases (each creates at most one org, clos
     expect(donorPwWorks, 'the donor password signs in to the org portal').toBe(false);
   });
 
-  test(...tc('TC-OP-01-028', 'uses the TC-OP-01-027 registration (Org A\'s legal name)'), async ({ browser }) => {
+  test(...tc('TC-OP-01-028', 'Org C registers with Org A\'s legal name and its own +alias email; admin lists both with distinct RO IDs; Org C is closed again'), async ({ browser }) => {
+    const contact = `QA SameName ${STAMP}`;
+    const { cap, ctx } = await captureRegister(browser, env.ORG_EMAIL.replace(/\+[^@]*@/, `+same${STAMP}@`), env.ORG_LEGAL_NAME, contact);
+    const res = await replay(ctx.request, cap);
+    const said = ((await res.text()).match(/(already|exists|taken|duplicate|too many)[^"<]{0,80}/i) || [''])[0];
+    await ctx.close();
     const a = await admin(browser);
-    const r = new RecipientsPage(a.page); await r.open();
-    const rows = await r.bodyRows().filter({ hasText: env.ORG_LEGAL_NAME }).filter({ hasNotText: 'Organization B' }).count();
-    const audit = new AdminPage(a.page, '/admin/audit'); await audit.open();
-    const registered = (await a.page.locator('main tbody tr').allInnerTexts()).slice(0, 40).filter(t => /Organization registered/i.test(t)).length;
-    evidence(`orgs named "${env.ORG_LEGAL_NAME}" listed now: ${rows} (closed ones are hidden); recent "Organization registered" audit rows: ${registered}`);
-    failIf(registered === 0, 'Not applicable: the duplicate-name registration was rejected in TC-OP-01-027');
-    expect(registered).toBeGreaterThan(0);
-    await a.ctx.close();
+    let roC: string | undefined;
+    try {
+      const r = new RecipientsPage(a.page); await r.open();
+      const named = a.page.locator('main tbody tr').filter({ hasText: env.ORG_LEGAL_NAME }).filter({ hasNotText: 'Organization B' });
+      const orgC = named.filter({ hasText: contact });
+      const ro = async (row: import('@playwright/test').Locator) => {
+        const href = await row.first().locator('a[href^="/admin/recipients/"]').first().getAttribute('href');
+        const d = new RecipientDetailPage(a.page, href!); await d.open();
+        return (await d.bodyText()).match(/RO-[0-9A-F]{8}/)?.[0];
+      };
+      const nC = await orgC.count(), nAll = await named.count();
+      evidence(`register → HTTP ${res.status()}${said ? ` "${said}"` : ''}; open orgs named like Org A: ${nAll}; Org C rows: ${nC}`);
+      expect(nC, 'Org C registered with Org A\'s legal name (legal names are not unique)').toBe(1);
+      roC = await ro(orgC);
+      await r.open();
+      const roA = await ro(named.filter({ hasText: env.get('ORG_CONTACT_NAME') }));
+      evidence(`Org A ${roA}, Org C ${roC}`);
+      expect(roC, 'Org C has its own RO ID').toMatch(/^RO-[0-9A-F]{8}$/);
+      expect(roC, 'distinct RO IDs, so Compliance can tell the two apart').not.toBe(roA);
+    } finally {
+      await a.ctx.close();
+      await closeIfCreated(browser, contact);
+    }
   });
 });
 
@@ -108,9 +129,9 @@ test.describe('OP-05 / OP-06 Children and updates (Org A)', () => {
     for (let i = 0; i < 2; i++) {
       const c = new OrgChildrenPage(page); await c.open();
       await c.fillValid({ consent: pdf('QA consent') }, `QA TEST PROFILE ${MARK} same-child automated weekly check.`);
-      const rows = page.locator('main table tbody tr'); const n = await rows.count();
+      const refs = async () => (await page.locator('main table tbody').first().innerText()).match(/SUB-[0-9A-F]{8}/g) ?? []; const n = new Set(await refs()); // the list stops at 200 rows, so no row count
       await c.submitForReview.click();
-      await expect.poll(async () => { await page.reload(); return rows.count(); }, { timeout: 60_000, intervals: [3000] }).toBeGreaterThan(n);
+      await expect.poll(async () => { await page.reload(); return (await refs()).some(x => !n.has(x)); }, { message: 'a new SUB reference in the child list', timeout: 60_000, intervals: [3000] }).toBe(true);
     }
     const after = await pendingReview(page);
     evidence(`pending review ${before} → ${after}`);
@@ -158,22 +179,40 @@ test.describe('OP-05 / OP-06 Children and updates (Org A)', () => {
     await page.context().close();
   });
 
-  test(...tc('TC-OP-06-012', 'portal update URLs, if any, opened as Org B'), async ({ browser }) => {
-    const page = await (await orgPage(browser, 'A'));
-    await new OrgUpdatesPage(page).open();
-    const links = await page.locator('main a[href*="/organization/updates/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!));
-    await page.context().close();
-    evidence(`Org A update links: ${links.length}`);
-    failIf(!links.length, 'Not applicable: updates have no per-item URLs in the portal (forged-child replay is TC-OP-06-011)');
-    const b = await (await orgPage(browser, 'B'));
-    await b.goto(links[0]);
-    expect(await b.locator('main').innerText()).not.toContain(MARK);
-    await b.context().close();
+  test(...tc('TC-OP-06-012', 'Org A\'s newest update (UUID from the admin review list, SP reference) requested by Org B in every URL shape the portal could use; nothing of it shown'), async ({ browser }) => {
+    const a = await admin(browser);
+    await new AdminPage(a.page, '/admin/beneficiaries/updates').open();
+    const row = a.page.locator('main tbody tr', { has: a.page.locator('a[href^="/admin/beneficiaries/updates/"]') }).filter({ hasText: env.ORG_LEGAL_NAME }).filter({ hasNotText: 'Organization B' }).first();
+    failIf(!(await row.count()), 'Blocked: Org A has no program update (TC-OP-06-001 creates one)');
+    const href = (await row.locator('a[href^="/admin/beneficiaries/updates/"]').first().getAttribute('href'))!;
+    const uuid = href.split('/').pop()!;
+    const sp = ((await row.innerText()).match(/SP-[0-9A-F]{8}/) || [''])[0];
+    await a.page.goto(href); await a.page.waitForLoadState('load');
+    const snippet = ((await a.page.locator('main').innerText()).match(/QA TEST update[^\n]{0,40}/) || [''])[0].trim();
+    await a.ctx.close();
+    const b = await orgPage(browser, 'B');
+    const out: string[] = [];
+    try {
+      const probes = [`/organization/updates/${uuid}`, `/organization/updates?id=${uuid}`, `/organization/updates?update=${uuid}`,
+        `/organization/updates/${sp}`, `/organization/updates?beneficiary=${sp}`, `/organization/children/${uuid}`];
+      for (const p of probes) {
+        const r = await b.goto(p); await b.waitForLoadState('load');
+        // Visible text only: Next.js echoes the requested path into its RSC payload, which is not a leak.
+        const visible = await b.locator('body').innerText();
+        const leaked = (!!sp && visible.includes(sp)) || (!!snippet && visible.includes(snippet));
+        out.push(`${p.replace(uuid, '<uuid>')} → ${r?.status()}${leaked ? ' LEAK' : ''}`);
+        expect(leaked, `${p}: Org A's update shown to Org B`).toBe(false);
+      }
+    } finally { evidence(`Org A update ${sp} (${snippet ? 'text known' : 'no text'}); ${out.join('; ')}`); await b.context().close(); }
   });
 });
 
 test.describe('OP-10 / OP-14 Profile and phone uploads', () => {
   test(...tc('TC-OP-10-006', 'Org A proposes a new contact email; sign-in email must not change'), async ({ browser }) => {
+    // The profile is read-only while an earlier run's QA change waits for staff: decline that one first.
+    const pre = await admin(browser); const rp = new RecipientsPage(pre.page); await rp.open();
+    await declineProbeProfileChange(pre.page, (await rp.detailHrefFor(env.ORG_LEGAL_NAME))!, PROBE_PROFILE_CHANGE);
+    await pre.ctx.close();
     const newEmail = env.ORG_EMAIL.replace(/\+[^@]*@/, `+takeover${STAMP}@`);
     const page = await (await orgPage(browser, 'A'));
     const p = new OrgProfilePage(page); await p.open();

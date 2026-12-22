@@ -124,6 +124,7 @@ export default class QaReporter implements Reporter {
         evidence: [...test.annotations, ...(last?.annotations || [])]
           .filter(a => a.type === 'evidence' && a.description).map(a => scrub(a.description!))
           .filter((v, i, all) => all.indexOf(v) === i).join(' · ') || undefined,
+        covers: covers.length ? covers : undefined,
         skipReason: (outcome as string) === 'skipped' ? skipNote || (last?.status === 'skipped' && setupErrors.length ? 'Blocked: authentication setup failed' : undefined) : undefined,
       });
     }

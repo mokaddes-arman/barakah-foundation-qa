@@ -214,7 +214,7 @@ test.describe('Recovery after the cool-down', () => {
     const page = await freshPage(browser);
     let r = { ok: false, message: '' };
     while (!r.ok && Date.now() - state.orgThrottledAt! < 30 * 60_000) {
-      r = await orgAttempt(page, env.ORG_EMAIL, env.ORG_PASSWORD);
+      r = await orgAttempt(page, env.ORG_EMAIL, env.ORG_PASSWORD).catch(() => ({ ok: false, message: 'the sign-in page did not load' })); // e.g. a 522 from the host (2026-12-17)
       if (!r.ok) await page.waitForTimeout(120_000);
     }
     evidence(`org sign-in recovered ${r.ok ? `about ${Math.round((Date.now() - state.orgThrottledAt!) / 60_000)} min after throttling` : 'NOT within 30 min'}`);

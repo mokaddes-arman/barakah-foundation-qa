@@ -9,3 +9,13 @@ automation/reports/
 .claude/settings.local.json
 .merge-build/
 automation/new-qa-accounts/
+env.md
+automation/local-parts/
+automation/bug-report-out/
+automation/local-parts-stopped/
+automation/local-parts/triage-notes.md
+automation/local-finish.log
+automation/local-run*.log
+automation/parts/
+automation/part/
+automation/report-out/

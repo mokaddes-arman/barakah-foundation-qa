@@ -14,6 +14,7 @@ import {
 } from '../../src/pages/admin/AdminPages';
 import { authResults, extractLink, hasMailbox, maskAddress, maskUrl, searchMail, waitForMail, type Mail } from '../../src/utils/mail';
 import { failIf } from '../../src/utils/blocked';
+import { captureAction, replay } from '../../src/utils/multipart';
 
 /**
  * WEEKLY email-link flows read through the QA Gmail inbox over IMAP (read-only; owner decision 2026-12-09, NOTES Section 10).
@@ -51,6 +52,8 @@ const randomPassword = (prefix: string, len: number) => {
 type Donor = { email: string; name: string; pw: string; since?: number; verify1?: string; verify2?: string; verified?: boolean; stateFile?: string; ticket?: string; ticketRef?: string };
 type State = {
   a?: Donor; b?: Donor;
+  /** TC-DP-03-020: whether a donor can be disabled / soft-deleted ('missing' = no way at all; 'done' = donor A was removed). */
+  donorDelete?: 'missing' | 'present' | 'done';
   resetLink?: string; resetOld?: string; resetDone?: boolean;
   org?: { email: string; pw: string; legal: string; since: number; href?: string; ro?: string; l1?: string; l1Done?: boolean; l2?: string; p3?: string; resets: number; decisions: string[] };
   adminUser?: { user: string; email: string; pw: string; created?: boolean };
@@ -426,9 +429,7 @@ test.describe('DP-06…10 New donor (A, no gifts) empty states', () => {
     } finally { await d.ctx.close(); }
   });
 
-  test(...tc('TC-DP-09-009', 'needs a donor with paid one-time gifts only'), async () => {
-    failIf(true, 'Not automated here: needs a paid one-time sandbox gift on a throwaway donor (and its refund); donor A has no gifts and the QA donor has a monthly gift');
-  });
+  // TC-DP-09-009 (one-time gifts only → empty Recurring) runs in weekly/donor-payments.spec.ts on a dedicated donor.
 });
 
 test.describe('DP-07…14 Two donors (A and B): isolation', () => {
@@ -507,14 +508,16 @@ test.describe('DP-07…14 Two donors (A and B): isolation', () => {
     const q = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
     try {
       const qp = await q.newPage(); await go(qp, '/portal/donations');
-      const theirs = [...new Set((await mainText(qp)).match(/DN-\d{5}/g) || [])];
-      const receipt = await qp.locator('main a[href^="/portal/receipts/"]').first().getAttribute('href').catch(() => null);
+      // The gift list stopped showing DN numbers (seen 2026-12-17), so gifts are told apart by their receipt links.
+      const receipts = (p: Page) => p.locator('main a[href*="/receipts/"]').evaluateAll(as => [...new Set(as.map(x => x.getAttribute('href')!))]);
+      await qp.locator('main a[href*="/receipts/"]').first().waitFor({ timeout: 15_000 }).catch(() => undefined);
+      const theirs = await receipts(qp); const receipt = theirs[0];
       failIf(!theirs.length, 'QA donor session not available (DONOR_STATE) or it has no gifts');
       await go(A.page, '/portal/donations');
-      const mine = await mainText(A.page);
-      const shown = theirs.filter(id => mine.includes(id));
+      const mine = await receipts(A.page);
+      const shown = theirs.filter(h => mine.includes(h));
       const r = receipt ? await A.ctx.request.get(receipt, { maxRedirects: 0 }) : null;
-      evidence(`QA donor gifts ${theirs.slice(0, 5).join(', ')}; shown to A: ${shown.join(', ') || 'none'}; A requests its receipt → ${r?.status() ?? 'n/a'}`);
+      evidence(`QA donor gifts with a receipt on page 1: ${theirs.length}; shown to A: ${shown.join(', ') || 'none'}; A requests its receipt → ${r?.status() ?? 'n/a'}`);
       expect(shown).toEqual([]);
       if (r) expect(r.status(), "another donor's receipt").toBe(404);
     } finally { await A.ctx.close(); await q.close(); }
@@ -542,29 +545,48 @@ test.describe('DP-07…14 Two donors (A and B): isolation', () => {
     } finally { await A.ctx.close(); await q.close(); }
   });
 
-  test(...tc('TC-DP-09-008', 'the QA donor\'s recurring-gift form fields replayed with donor A\'s session'), async ({ browser }) => {
+  test(...tc('TC-DP-09-008', 'the QA donor\'s real "Update payment method" and "Cancel at period end" requests (built by its page, aborted before the server) replayed with donor A\'s session'), async ({ browser }) => {
     const q = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
     const qp = await q.newPage();
-    let forms: Array<{ button: string; fields: Record<string, string> }> = [];
+    /** Card text of the QA donor's recurring gift with this subscription id (its status line), or "" if it is not listed. */
+    const card = async (p: Page, id: string) => p.evaluate(sid => {
+      const f = document.querySelector(`main form input[name="id"][value="${sid}"]`)?.closest('form');
+      let el: Element | null | undefined = f; while (el && !/Status:/.test((el as HTMLElement).innerText || '')) el = el.parentElement;
+      return ((el as HTMLElement | null)?.innerText || '').replace(/\s+/g, ' ');
+    }, id);
     try {
       await go(qp, '/portal/recurring');
-      forms = await qp.locator('main form').evaluateAll(els => els.map(f => ({
-        button: ((f.querySelector('button[type=submit], button:not([type])') as HTMLElement | null)?.innerText || '').trim(),
-        fields: Object.fromEntries([...f.querySelectorAll('input[type=hidden]')].map(i => [(i as HTMLInputElement).name, (i as HTMLInputElement).value])),
-      })));
+      const ids = await qp.locator('main form input[name="id"]').evaluateAll(is => [...new Set(is.map(i => (i as HTMLInputElement).value))]);
+      evidence(`QA donor recurring gifts with actions: ${ids.length}`);
+      failIf(!ids.length, 'Blocked: the QA donor has no active recurring gift to aim at (the weekly donor-payments cases create one)');
+      const id = ids[0];
+      const before = await card(qp, id);
+      // Each request is captured on its own freshly loaded (hydrated) page: the aborted first request leaves its page in an
+      // error state ("Failed to fetch"), and a click before hydration sends nothing.
+      const capture = async (label: RegExp) => {
+        const p = await q.newPage();
+        p.on('dialog', d => void d.accept()); // "Cancel this recurring gift …?" (since Dec 2026); the request is still aborted
+        try {
+          await p.goto('/portal/recurring'); await p.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
+          const f = p.locator('main form', { has: p.locator(`input[name="id"][value="${id}"]`) }).filter({ has: p.getByRole('button', { name: label }) });
+          return await captureAction(p, '/portal/recurring', () => f.getByRole('button', { name: label }).click());
+        } finally { await p.close(); }
+      };
+      const capPay = await capture(/Update payment method/);
+      const capCancel = await capture(/Cancel at period end/);
+      const A = await asDonor(browser, 'a');
+      try {
+        const rPay = await replay(A.ctx.request, capPay);
+        const payBody = await rPay.text();
+        const rCancel = await replay(A.ctx.request, capCancel);
+        await go(qp, '/portal/recurring');
+        const after = await card(qp, id);
+        const stripeUrl = /billing\.stripe\.com|checkout\.stripe\.com/.test(`${rPay.headers()['location'] ?? ''} ${rPay.headers()['x-action-redirect'] ?? ''} ${payBody}`);
+        evidence(`as donor A: "Update payment method" → HTTP ${rPay.status()}${stripeUrl ? ' WITH a Stripe URL' : ''}; "Cancel at period end" → HTTP ${rCancel.status()}; QA donor's gift before "${before.slice(0, 110)}", after "${after.slice(0, 110)}"`);
+        expect(stripeUrl, 'donor A got a Stripe billing link for the QA donor\'s subscription').toBe(false);
+        expect(after, 'the QA donor\'s recurring gift unchanged after donor A\'s replayed cancel').toBe(before);
+      } finally { await A.ctx.close(); }
     } finally { await q.close(); }
-    const target = forms.find(f => /cancel/i.test(f.button) && Object.keys(f.fields).some(k => k.startsWith('$ACTION_ID_')));
-    evidence(`QA donor recurring forms: ${forms.map(f => `"${f.button}" [${Object.keys(f.fields).map(k => k.replace(/_[0-9a-f]{20,}$/, '_<id>')).join(', ')}]`).join('; ') || 'none'}`);
-    failIf(!target, 'No replayable cancel form on another donor (the QA donor\'s monthly gift is cancel-scheduled / ended; pause/resume are placeholders, O56)');
-    const A = await asDonor(browser, 'a');
-    try {
-      const r = await A.ctx.request.post('/portal/recurring', { multipart: target!.fields, headers: { origin: env.BASE_URL }, maxRedirects: 0 });
-      const q2 = await browser.newContext({ storageState: DONOR_STATE, baseURL: env.BASE_URL });
-      const after = await (async () => { const p = await q2.newPage(); await go(p, '/portal/recurring'); return mainText(p); })();
-      await q2.close();
-      evidence(`replay as A → HTTP ${r.status()}; QA donor recurring after: ${after.match(/Status: [^·]+/)?.[0] ?? after.slice(0, 120)}`);
-      expect(r.status(), 'replay accepted with 2xx').not.toBe(200);
-    } finally { await A.ctx.close(); }
   });
 
   test(...tc('TC-DP-14-015', 'A asks to change its email to B\'s address through the auth API'), async ({ browser }) => {
@@ -933,21 +955,28 @@ test.describe('OP-03 / OP-04 Organization emails (own throwaway org)', () => {
     } finally { await ctx.close(); }
   });
 
-  test(...tc('TC-OP-03-007', 'org reset link kept from the previous run (>1 h old)'), async ({ browser }) => {
+  // QA Org B, not this run's throwaway org: that one is Closed at the end of the run, and the site sent it no further reset
+  // e-mail after its access was switched back on (TC-AP-08-023), so no link was ever stored (2026-12-17).
+  test(...tc('TC-OP-03-007', 'QA Org B reset link requested >1 h ago, never opened; no password is changed'), async ({ browser }) => {
     mailbox();
-    const o = orgState();
+    const orgB = env.get('ORG_B_EMAIL');
     const prior = carry().orgReset;
-    const t0 = new Date();
-    const req = await orgForgot(browser, o.email);
-    const m = req.limited ? null : await waitForMail({ to: o.email, since: t0, subject: /reset/i }).catch(() => null);
-    if (m) { keepForNextRun('orgReset', extractLink(m, ORG_RESET)); save({ org: { ...load().org!, resets: (load().org!.resets || 0) + 1 } }); }
-    failIf(!prior || Date.now() - prior.at < 65 * 60_000, 'No org reset link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
-    const { ctx, page } = await fresh(browser);
-    try {
-      await go(page, prior!.link);
-      evidence(`link from run ${prior!.run} (${Math.round((Date.now() - prior!.at) / 60_000)} min old; that org has been Closed since, so expiry is not isolated) → "${(await mainText(page)).slice(0, 120)}"`);
-      expect(await unavailable(page)).toBe(true);
-    } finally { await ctx.close(); }
+    const old = !!prior && Date.now() - prior.at >= 65 * 60_000;
+    let shown = ''; let refused = false;
+    if (old) { // opened before a new request, which could cancel it for another reason
+      const { ctx, page } = await fresh(browser);
+      try { await go(page, prior!.link); shown = (await mainText(page)).slice(0, 120); refused = await unavailable(page); } finally { await ctx.close(); }
+    }
+    if (!prior || old) {
+      const t0 = new Date();
+      const req = await orgForgot(browser, orgB, 300_000);
+      const m = req.limited ? null : await waitForMail({ to: orgB, since: t0, subject: /reset/i }).catch(() => null);
+      if (m) keepForNextRun('orgReset', extractLink(m, ORG_RESET));
+      evidence(`new link for the next run: ${m ? 'stored' : `none ("${req.text}")`}`);
+    }
+    failIf(!old, 'No org reset link older than 1 hour kept from an earlier run on this machine (stored one for the next run)');
+    evidence(`link from run ${prior!.run} (${Math.round((Date.now() - prior!.at) / 60_000)} min old) → "${shown}"`);
+    expect(refused, 'expired link refused').toBe(true);
   });
 
   test(...tc('TC-OP-15-006', 'every email to the throwaway org this run: once each, noreply, https links, auth results, no secrets; the org is then Closed'), async ({ browser }) => {
@@ -1105,7 +1134,7 @@ test.describe('AP-13 / AP-16 / BS-05 Admin, SMTP and receipts', () => {
 });
 
 test.describe('DP-03 / DP-01 Donor account lifecycle (admin side)', () => {
-  test(...tc('TC-DP-03-020', 'admin disable/soft-delete control for donor A, if one exists'), async ({ browser }) => {
+  test(...tc('TC-DP-03-020', 'donor A: the admin donor record, the donor Account page and the auth delete-user endpoint are checked for a disable / soft-delete; when one exists it is used on donor A, whose session and sign-in must then fail'), async ({ browser }) => {
     const s = need(load().a?.verified ? load().a : undefined, 'donor A not verified')!;
     const a = await admin(browser);
     try {
@@ -1113,16 +1142,58 @@ test.describe('DP-03 / DP-01 Donor account lifecycle (admin side)', () => {
       const link = await a.page.locator('main tr', { hasText: `QA DPI A ${STAMP}` }).first().locator('a[href^="/admin/donors/"]').first().getAttribute('href').catch(() => null);
       need(link, 'donor A has no admin detail link');
       await go(a.page, link!);
-      const buttons = (await a.page.locator('main button, main a[role=button]').allInnerTexts()).map(b => b.trim()).filter(Boolean);
-      const control = buttons.find(b => /delete|disable|deactivate|switch off|suspend|block/i.test(b));
-      evidence(`admin donor detail actions: ${[...new Set(buttons)].join(' | ').slice(0, 300)}`);
-      failIf(!control, 'Not supported: the admin donor record has no disable or delete action (the case is "if supported")');
-      evidence(`control found: "${control}" — automate the sign-in refusal on donor A next`);
+      const buttons = [...new Set((await a.page.locator('main button, main a[role=button]').allInnerTexts()).map(b => b.trim()).filter(Boolean))];
+      const adminControl = buttons.find(b => /delete|disable|deactivate|switch off|suspend|block/i.test(b));
+      const A = await asDonor(browser, 'a');
+      await go(A.page, '/portal/account');
+      const own = [...new Set((await A.page.locator('main button, main a').allInnerTexts()).map(b => b.trim()).filter(Boolean))];
+      const ownControl = own.find(b => /delete|close|deactivate|remove/i.test(b));
+      // The auth library's own endpoint (no password sent: with it switched off the site answers 404).
+      const api = await A.ctx.request.post('/api/auth/delete-user', { data: {}, headers: { origin: env.BASE_URL }, failOnStatusCode: false });
+      evidence(`admin donor record actions: ${buttons.join(' | ').slice(0, 200)}; donor Account page actions: ${own.join(' | ').slice(0, 200)}; POST /api/auth/delete-user → HTTP ${api.status()}`);
+      const gap = !adminControl && !ownControl && api.status() >= 400;
+      save({ donorDelete: gap ? 'missing' : 'present' });
+      expect(gap, 'a donor can be disabled or soft-deleted (admin donor record, donor Account page or the auth API): none of them offers it, so a donor who must be removed keeps signing in').toBe(false);
+      // A control exists: use it on donor A (a throwaway donor of this run).
+      a.page.on('dialog', d => void d.accept()); A.page.on('dialog', d => void d.accept());
+      if (adminControl) await a.page.getByRole('button', { name: adminControl }).first().click();
+      else if (ownControl) await A.page.getByRole('button', { name: ownControl }).first().click();
+      const ok = (adminControl ? a.page : A.page).getByRole('dialog').getByRole('button', { name: /delete|disable|deactivate|confirm|yes/i }).last();
+      if (await ok.isVisible().catch(() => false)) await ok.click();
+      await a.page.waitForTimeout(3000);
+      await go(A.page, '/portal');
+      const session = await (await A.ctx.request.get('/api/auth/get-session')).text();
+      await A.ctx.close();
+      const again = await donorSignIn(browser, s.email, s.pw);
+      await again.ctx.close();
+      save({ donorDelete: 'done' });
+      evidence(`used "${adminControl || ownControl || 'auth API'}"; existing session after: ${session.includes(s.email) ? 'still valid' : 'ended'}; sign-in after: ${again.ok ? 'ACCEPTED' : `refused ("${again.message.slice(0, 80)}")`}`);
+      expect(session.includes(s.email), 'existing session invalidated').toBe(false);
+      expect(again.ok, 'disabled / deleted donor signs in').toBe(false);
     } finally { await a.ctx.close(); }
   });
 
-  test(...tc('TC-DP-01-023', 're-registration after a donor soft-delete'), async () => {
-    failIf(true, 'Not supported: no admin delete for donors (see TC-DP-03-020 evidence); nothing to re-register after');
+  test(...tc('TC-DP-01-023', 'donor A, removed in TC-DP-03-020, registers again with the same email'), async ({ browser }) => {
+    const st = load();
+    failIf(!st.donorDelete, 'Blocked: TC-DP-03-020 did not run');
+    expect(st.donorDelete, 'a donor can be soft-deleted (precondition of this case): the site has no donor disable / delete at all (see TC-DP-03-020)').not.toBe('missing');
+    failIf(st.donorDelete !== 'done', 'Blocked: TC-DP-03-020 did not remove donor A');
+    const s = st.a!;
+    const { ctx, page } = await fresh(browser);
+    try {
+      const r = new DonorRegisterPage(page); await r.open();
+      await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+      const pw = randomPassword('Qa#9', 16);
+      const res = page.waitForResponse(x => x.request().method() === 'POST', { timeout: 30_000 }).catch(() => null);
+      await r.fill({ name: s.name, email: s.email, password: pw, confirm: pw, consent: true });
+      await r.submit.click();
+      const status = (await res)?.status() ?? 0;
+      const landed = await page.waitForURL(/\/portal\/check-email/, { timeout: 30_000 }).then(() => 'check-email', () => '');
+      const text = await mainText(page);
+      evidence(`re-register → HTTP ${status}; ${landed ? 'new account flow (check-email)' : `stayed: "${(await r.messages()).slice(0, 120)}"`}`);
+      expect(status, 'no server error').toBeLessThan(500);
+      expect(landed || /support|contact|cannot|can't|deleted|disabled|already/i.test(text), 'a defined outcome: a support message, or a new account').toBeTruthy();
+    } finally { await ctx.close(); }
   });
 });
 

@@ -58,7 +58,7 @@
 | TC-OP-01-025 | OP-01 | Register page while signed in | Signed in as an org | 1. Open `/organization/register` | Redirected to the portal home, or a clear "already signed in" state. No second org created from the same session. | P3 | Edge | Staging |
 | TC-OP-01-026 | OP-01 | Registration spam throttling | None | 1. Script 20 registrations from one IP in 1 minute | Throttled or challenged (Cloudflare/app) after a threshold. Admin isn't flooded with pending orgs. Observed 2026-12-09 (capped probe, 10 in 5 s): throttled from the 5th registration with a message, but HTTP 200 instead of 429 (O62) | P2 | Security | Staging |
 | TC-OP-01-027 | OP-01 | Email already used by a donor or admin | A donor (`qa.donor1`) and an admin user exist | 1. Register an org with the donor's email<br>2. Register an org with an admin's email | Either rejected, or a separate org identity. Donor/admin passwords never sign in to the org portal, and the org session never gets donor or admin access. Record the behaviour. | P1 | Security | Staging |
-| TC-OP-01-028 | OP-01 | Same legal name, different email | Org A exists | 1. Register Org C with Org A's legal name | Allowed (names aren't unique), but both appear in admin with distinct RO IDs so Compliance can spot the duplicate (verify) | P3 | Edge | Staging |
+| TC-OP-01-028 | OP-01 | Same legal name, different email | Org A exists | 1. Register Org C with Org A's legal name and its own email (+alias); closed again afterwards | Allowed (names aren't unique), but both appear in admin with distinct RO IDs so Compliance can spot the duplicate (verify) | P3 | Edge | Staging |
 
 ## OP-02 Sign in & session (`/organization/login`)
 
@@ -188,7 +188,7 @@
 | TC-OP-06-009 | OP-06.1 | Attachments validation | Approved org | 1. Attach a valid photo/PDF<br>2. Attach `evil.jpg` / `xss.svg` / an oversize file | Valid accepted. Invalid rejected (same rules as OP-05). | P2 | Security | Staging |
 | TC-OP-06-010 | OP-06.1 | XSS in update text | Approved org | 1. Update text = XSS probe<br>2. Approve<br>3. View in admin and donor portal | Escaped everywhere | P1 | Security | Staging |
 | TC-OP-06-011 | OP-06 | Forged child id | Org A, proxy | 1. Replay the update action with a child id belonging to Org B | Refused. No update created on B's child. | P1 | API | Staging |
-| TC-OP-06-012 | OP-06 | Update IDOR | Orgs A and B with updates | 1. As A, open B's update by ID | Denied (403/404) | P1 | Security | Staging |
+| TC-OP-06-012 | OP-06 | Update IDOR | Orgs A and B with updates | 1. As B, request A's update by its ID (admin UUID, SP reference) in every URL shape (path, `?id=`, `?update=`); the portal has no per-update links | Denied (403/404) | P1 | Security | Staging |
 | TC-OP-06-013 | OP-06 | Child with no sponsor | Approved child, not sponsored | 1. Submit and approve an update | Saved. Appears for a future sponsor (verify). No error. | P3 | Edge | Staging |
 | TC-OP-06-014 | OP-06 | Returned/rejected update (verify) | Pending update | 1. Admin returns or rejects it with a note | Org sees the status and note. Sponsor never sees it. | P2 | Integration | Staging |
 | TC-OP-06-015 | OP-06.1 | Updates locked until a child is approved | Approved org, no approved child | 1. Open `/organization/updates` | "Updates can be sent once Barakah has approved at least one child profile." No form. (Observed.) Replaying the update action is refused. | P2 | Functional | Staging |
@@ -235,7 +235,7 @@
 | TC-OP-09-002 | OP-09.1 | Safeguarding concern goes straight to Compliance | Approved org, `qa_compliance` and `qa_program` users | 1. Send category **Safeguarding concern**<br>2. Check what Compliance and Program users see | Immediately visible to Compliance (notification/queue) "without delay". Audited. Not visible to other orgs or donors. A normal category routes to Program / Recipient Support instead. | P1 | Integration | Staging |
 | TC-OP-09-003 | OP-09.2 | Suspended org can still report a concern | Suspended org | 1. Submit a concern | Allowed (the only feature left) **Observed 2026-11-30:** a suspended org lands on its restricted page, which has a "Report a safeguarding concern" form ("Send to Compliance"); Messages is not available. | P1 | Functional | Staging |
 | TC-OP-09-004 | OP-09 | XSS in message text | Approved org | 1. Message = XSS probe<br>2. Admin opens it | Escaped | P1 | Security | Staging |
-| TC-OP-09-005 | OP-09 | Message IDOR | Orgs A and B | 1. As A, open B's message ID | Denied | P1 | Security | Staging |
+| TC-OP-09-005 | OP-09 | Message IDOR | Orgs A and B | 1. As B, request A's ticket by its ID (T- reference, admin UUID) in every URL shape (path, `?ticket=`, `?id=`, `?thread=`); threads open in place, with no per-message links | Denied | P1 | Security | Staging |
 | TC-OP-09-006 | OP-09 | Empty state | New approved org | 1. Open Messages | Friendly empty state | P3 | UI | Staging |
 | TC-OP-09-007 | OP-09 | Unread indicator (verify) | New staff decision | 1. Check the nav | Unread badge/indicator appears and clears once read | P3 | Functional | Staging |
 | TC-OP-09-008 | OP-09.1 | Message validation | Approved org | 1. Send with no category<br>2. Empty body<br>3. 5000 chars, then replay with 5001 | 1 and 2 blocked. 5000 accepted. 5001 refused by the server. | P2 | Validation | Staging |

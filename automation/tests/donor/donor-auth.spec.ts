@@ -182,6 +182,16 @@ test.describe('DP-02 / DP-04 verification and reset states (logged out)', () => 
     await registerUnverifiedDonor(a);
     await l.open();
     await l.signIn(a.email, a.password);
+    // The app throttles sign-ins per IP ("Too many requests"). That is not what this case tests, so wait the window out and
+    // try again (up to 3 times) instead of failing on the throttle.
+    const throttle = page.getByText(/Too many requests/i);
+    const verifyMsg = page.getByText('Please verify your email before signing in.');
+    await throttle.or(verifyMsg).first().waitFor({ timeout: 10_000 }).catch(() => undefined);
+    for (let i = 0; i < 3 && await throttle.isVisible().catch(() => false); i++) {
+      await page.waitForTimeout(30_000);
+      await l.signIn(a.email, a.password);
+      await throttle.or(verifyMsg).first().waitFor({ timeout: 10_000 }).catch(() => undefined);
+    }
     const left = await page.waitForURL(u => !u.pathname.startsWith('/portal/login'), { timeout: 10_000 }).then(() => true, () => false);
     expect(left, 'an unverified donor must not get past the login page').toBe(false);
     await expect(page.getByText('Please verify your email before signing in.')).toBeVisible();

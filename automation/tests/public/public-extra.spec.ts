@@ -72,19 +72,25 @@ test.describe('BS-01 Layout, keyboard, browsers', () => {
     test.describe(name, () => test(...tc('TC-BS-01-021', `${name}: home → donate → contact without console errors (Chromium is every other test; Edge = Chromium)`), async () => {
       let browser: Browser;
       try { browser = await type.launch(); } catch { failIf(true, `Blocked: ${name} is not installed (npx playwright install)`); return; }
-      const page = await (await browser.newContext({ baseURL: env.BASE_URL })).newPage();
+      const context = await browser.newContext({ baseURL: env.BASE_URL });
       const errors: string[] = [];
-      page.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 140)); });
-      page.on('pageerror', e => errors.push(e.message.slice(0, 140)));
+      context.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 140)); });
+      context.on('weberror', e => errors.push(e.error().message.slice(0, 140)));
+      const page = await context.newPage();
       for (const [path, h1] of [['/', /.+/], ['/donate', /generosity/i], ['/contact', /contact/i]] as const) {
         const res = await page.goto(path); await page.waitForLoadState('load');
         expect.soft(res?.status(), `${path} status`).toBe(200);
         await expect.soft(page.locator('h1').first(), `${path} heading`).toHaveText(h1);
         expect.soft(await horizontalOverflow(page), `${path} overflow`).toBeLessThanOrEqual(1);
       }
-      await page.goto('/donate');
-      await page.locator('main input[type="number"]').first().fill('25');
-      await expect.soft(page.locator('aside').first(), 'summary updates').toContainText('$25');
+      // The form step runs in a new tab: after the goto() chain above, Playwright's Firefox kept "waiting for navigation
+      // to finish" on /donate and never found the field (5 runs, 2026-12-14…18), while a person, and a fresh tab, see it at once.
+      const form = await context.newPage();
+      await form.goto('/donate'); await form.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => undefined);
+      const amount = form.locator('main input[type="number"]').first();
+      await expect(amount, 'amount field').toBeVisible({ timeout: 30_000 });
+      await amount.fill('25');
+      await expect.soft(form.locator('aside').first(), 'summary updates').toContainText('$25');
       evidence(errors.length ? `console errors: ${errors.slice(0, 3).join(' | ')}` : 'no console errors');
       expect.soft(errors.filter(e => !/cloudflareinsights|beacon/i.test(e)), 'console errors').toEqual([]);
       await browser.close();
@@ -97,7 +103,11 @@ test.describe('BS-03 / BS-04 Content and safeguarding (read-only)', () => {
     await sponsor.open();
     const cta = page.getByRole('link', { name: /support the program/i }).first();
     const profiles = await sponsor.profileHeadings().count();
-    failIf(!(await cta.count()) && profiles > 0, `Not applicable: the CTA belongs to the empty state; ${profiles} published profile(s) exist`);
+    if (!(await cta.count()) && profiles > 0) {
+      // Profiles are published, so the empty-state CTA must not be shown (state-aware check instead of a "not applicable" failure).
+      await expect(page.getByText(/No sponsorship profiles are available right now/i), 'empty state hidden while profiles exist').toHaveCount(0);
+      return;
+    }
     await cta.click();
     await expect(page).toHaveURL(/\/donate\?cause=orphan/);
     await expect(page.locator('aside').first()).toContainText('Orphan & Vulnerable Child Support');

@@ -1,0 +1,154 @@
+name: QA last failures part (reusable)
+
+# One job of the one-time last-failures workflow (qa-last-failures.yml): re-runs the FAILED cases of ONE portal from the last report
+# (automation/ci/last-failures.json, built by automation/scripts/build-last-failures.cjs), either its read-only cases (kind=read) or its
+# record-creating cases (kind=write: only the failed cases of each flow file, one worker). No retries, no screenshots, no traces.
+# Slow cases and lockout checks are left out (they are listed as "Skipped" in the re-check report). A portal with no failed case of this
+# kind runs nothing and passes, so no job is ever skipped. Report: results only, artifact qa-lf-<portal>-<kind>-report-N.
+on:
+  workflow_call:
+    inputs:
+      portal:
+        type: string
+        required: true
+      kind:
+        description: 'read (read-only projects) or write (record-creating flows)'
+        type: string
+        required: true
+
+permissions:
+  contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.kind == 'write' && 90 || 30 }}
+    defaults:
+      run:
+        working-directory: automation
+    env:
+      CI: 'true'
+      QA_ACCOUNT_RUN: ${{ github.run_id }}${{ github.run_attempt }} # stamp of the new per-run QA donors (+alias accounts of the QA Gmail)
+      QA_PORTAL: ${{ inputs.portal }}
+      QA_ORG_WRITE: ${{ inputs.kind == 'write' && '1' || '' }}
+      QA_CARRY_DIR: .carry # files kept from run to run (1-hour-old email links, refunds still owed)
+      QA_NO_SHOTS: '1' # no screenshots, no traces
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every repository secret mirrors a key in the local .env (KEY:value). Values stay masked in logs; the file is deleted at the end.
+      - name: Write .env from repository secrets
+        working-directory: .
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          node -e '
+            const s = JSON.parse(process.env.SECRETS_JSON);
+            const lines = Object.entries(s).filter(([k]) => !/^(github_token|ACTIONS_)/i.test(k)).map(([k, v]) => `${k}:${v}`);
+            require("fs").writeFileSync(".env", lines.join("\n") + "\n", { mode: 0o600 });
+          '
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install browsers
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      # The write flows keep files for the NEXT run in the Actions cache (same keys as qa-write-part.yml, by flow group).
+      - name: Restore carry-over files from the previous run
+        if: ${{ inputs.kind == 'write' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: automation/.carry
+          key: qa-carry-lf-${{ inputs.portal }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            qa-carry-lf-${{ inputs.portal }}-
+            qa-carry-${{ inputs.portal }}-
+
+      - name: Prepare the carry-over folder
+        run: mkdir -p .carry
+
+      - name: Re-run the last failures (${{ inputs.portal }} / ${{ inputs.kind }})
+        run: |
+          args=$(node scripts/last-failures-args.cjs ${{ inputs.portal }} ${{ inputs.kind }})
+          if [ -z "$args" ]; then echo "No failed ${{ inputs.kind }} case of ${{ inputs.portal }} in the last report: nothing to run."; exit 0; fi
+          echo "npx playwright test $args"
+          eval "npx playwright test $args --pass-with-no-tests"
+
+      - name: Save carry-over files for the next run
+        if: ${{ always() && inputs.kind == 'write' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: automation/.carry
+          key: qa-carry-lf-${{ inputs.portal }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Job summary
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs"); const p = "reports/latest.json";
+            if (!fs.existsSync(p)) { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "## Last failures ${{ inputs.portal }} / ${{ inputs.kind }}\n\nNothing ran.\n"); process.exit(0); }
+            const { runId } = JSON.parse(fs.readFileSync(p, "utf8"));
+            const t = JSON.parse(fs.readFileSync(`reports/${runId}/results.json`, "utf8")).totals;
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Last failures ${{ inputs.portal }} / ${{ inputs.kind }} (${runId})\n\n${t.total} tests: ${t.passed} passed, ${t.failed} failed\n`);
+          '
+
+      - name: Collect the report (results only)
+        if: always()
+        working-directory: .
+        run: |
+          mkdir -p automation/part
+          for d in automation/reports/run-*; do
+            [ -f "$d/results.json" ] || continue
+            n=$(basename "$d"); mkdir -p "automation/part/$n"; cp "$d/results.json" "automation/part/$n/"
+          done
+          echo "$(find automation/part -name results.json | wc -l) report(s) collected"
+
+      - name: Upload the report
+        if: always()
+        id: upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: qa-lf-${{ inputs.portal }}-${{ inputs.kind }}-report-${{ github.run_number }}
+          path: automation/part/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Fallback - save the report to branch qa-report-parts
+        if: always() && steps.upload.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_id }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/part qa-lf-${{ inputs.portal }}-${{ inputs.kind }}-report-${{ github.run_number }}
+
+      # Accounts this job CREATED (new-qa-accounts/*.json): kept as a private artifact so they can be copied into the local .env.
+      - name: Save new QA accounts as repository secrets
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.QA_SECRETS_TOKEN }}
+        run: node scripts/store-account-secrets.cjs
+
+      - name: Upload new QA account credentials (private artifact, 7 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: qa-new-accounts-lf-${{ inputs.portal }}-${{ inputs.kind }}-${{ github.run_number }}
+          path: automation/new-qa-accounts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove .env and sessions
+        if: always()
+        working-directory: .
+        run: rm -f .env && rm -rf automation/.auth

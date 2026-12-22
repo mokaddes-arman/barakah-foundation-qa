@@ -19,7 +19,12 @@ async function qaOrgHref(page: import('@playwright/test').Page): Promise<string>
 }
 async function qaSubmissionHref(page: import('@playwright/test').Page): Promise<string> {
   await page.goto('/admin/beneficiaries/submissions');
-  return (await page.locator(`main a[href^="/admin/beneficiaries/submissions/"]`, { hasText: env.get('QA_CHILD_SUBMISSION') }).first().getAttribute('href'))!;
+  await page.locator('main tbody tr').first().waitFor();
+  const links = page.locator(`main a[href^="/admin/beneficiaries/submissions/"]`);
+  const child = links.filter({ hasText: env.get('QA_CHILD_SUBMISSION') });
+  if (await child.count()) return (await child.first().getAttribute('href'))!;
+  // The list shows only the newest 200 (NOTES A33), so the QA child may be gone: any QA Test Organization submission has the same page.
+  return (await page.locator('main tbody tr', { hasText: 'QA Test Organization' }).first().locator('a[href^="/admin/beneficiaries/submissions/"]').first().getAttribute('href'))!;
 }
 
 test.describe('AP-20 Accessibility (signed in)', () => {

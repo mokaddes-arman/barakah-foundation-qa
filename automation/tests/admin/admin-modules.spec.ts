@@ -131,10 +131,13 @@ test.describe('AP-03 Donors (QA donor only as search target)', () => {
     for (const q of ['QA Donor', donorId!]) {
       await d.searchFor(q);
       // Wait for the result table: reading right after navigation saw 0 rows under a loaded full run (2026-12-10, CI).
-      await expect.soft(d.bodyRows(), `"${q}" result rendered`).toHaveCount(1, { timeout: 15_000 });
+      // A partial name also matches the extra QA donors CI creates per run ("QA Donor B/C", +alias accounts), so the donor ID
+      // search must be exactly 1 row, and the name search must contain the QA donor and only rows that match the query.
+      await expect.soft(d.bodyRows().first(), `"${q}" result rendered`).toBeVisible({ timeout: 15_000 });
       const rows = await d.bodyRows().allInnerTexts();
-      expect.soft(rows.length, `"${q}" rows`).toBe(1);
-      expect.soft(rows[0] || '', `"${q}" finds the QA donor`).toContain(donorId!);
+      if (q === donorId) expect.soft(rows.length, `"${q}" rows`).toBe(1);
+      expect.soft(rows.some(r => r.includes(donorId!)), `"${q}" finds the QA donor`).toBe(true);
+      expect.soft(rows.filter(r => !r.toLowerCase().includes(q.toLowerCase())), `"${q}" returns only matching rows`).toEqual([]);
     }
     await d.searchFor('zzz-none');
     await expect(d.bodyRows()).toHaveCount(0);

@@ -110,9 +110,9 @@ test.describe('AP-06 / OP-06 / DP-08 Sponsor sees a quarterly update only after 
       const c = new OrgChildrenPage(page); await c.open(); await settle(page);
       await c.fillValid({ consent: pdf(`QA consent ${MARK} u1`, `lifecycle-${STAMP}-u1-consent.pdf`) }, STORY);
       await c.field('fullLegalName').fill(PRIVATE_NAME);
-      const rows = page.locator('main table tbody tr'); const before = await rows.count();
+      const refs = async () => (await page.locator('main table tbody').first().innerText()).match(/SUB-[0-9A-F]{8}/g) ?? []; const before = new Set(await refs()); // the list stops at 200 rows, so no row count
       await c.submitForReview.click();
-      await expect.poll(async () => { await page.reload(); return rows.count(); }, { timeout: 60_000, intervals: [3000] }).toBeGreaterThan(before);
+      await expect.poll(async () => { await page.reload(); return (await refs()).some(x => !before.has(x)); }, { message: 'a new SUB reference in the child list', timeout: 60_000, intervals: [3000] }).toBe(true);
       await page.context().close();
       const a = await admin(browser);
       await new AdminPage(a.page, '/admin/beneficiaries/submissions').open(); await settle(a.page);

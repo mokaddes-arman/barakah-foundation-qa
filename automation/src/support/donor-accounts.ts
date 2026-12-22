@@ -29,7 +29,8 @@ export async function signUpDonor(a: QaAccount): Promise<number> {
   const api = await pwRequest.newContext({ baseURL: env.BASE_URL, storageState: { cookies: [], origins: [] } });
   try {
     const up = await api.post('/api/auth/sign-up/email', { headers: H, failOnStatusCode: false, maxRedirects: 0,
-      data: JSON.stringify({ name: a.name, email: a.email, password: a.password, confirmPassword: a.password }) });
+      // termsAccepted: the site refuses a sign-up without it since Dec 2026 (400 TERMS_NOT_ACCEPTED); same body as the register form.
+      data: JSON.stringify({ name: a.name, email: a.email, password: a.password, confirmPassword: a.password, callbackURL: '/portal?verified=1', termsAccepted: true }) });
     return up.status();
   } finally { await api.dispose(); }
 }
@@ -42,7 +43,8 @@ export async function registerUnverifiedDonor(a: QaAccount): Promise<void> {
   const status = await signUpDonor(a);
   expect([200, 201], `sign-up of ${a.tag} (status ${status})`).toContain(status);
   recordNewAccount(a, 'registered and left unverified on purpose (TC-DP-02-001)');
-  expect((await donorSignIn(a)).status, `${a.tag} is registered and unverified`).toBe(403);
+  // No extra API sign-in here to confirm the 403: the case's own UI sign-in proves it, and every extra call counts toward the
+  // app's per-IP throttle ("Too many requests", seen on this case 2026-12-14).
 }
 
 async function resendVerification(a: QaAccount) {

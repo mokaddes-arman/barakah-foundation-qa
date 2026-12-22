@@ -1,3 +1,4 @@
+import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -14,3 +15,4 @@ export const DONOR_STATE = path.join(ROOT, '.auth', 'donor.json');
  * actions/cache, because every GitHub runner starts empty.
  */
 export const CARRY_DIR = process.env.QA_CARRY_DIR ? path.resolve(process.env.QA_CARRY_DIR) : os.tmpdir();
+fs.mkdirSync(CARRY_DIR, { recursive: true }); // a fresh checkout has no automation/.carry: every save failed with ENOENT (2026-12-16)

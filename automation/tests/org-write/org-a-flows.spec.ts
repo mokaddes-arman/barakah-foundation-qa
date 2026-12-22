@@ -1,10 +1,10 @@
-import { request as pwRequest, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { request as pwRequest, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { test, expect, tc } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { orgPage } from '../../src/support/sessions';
 import { OrgChildrenPage, OrgDocumentsPage, OrgMessagesPage, OrgPortalPage, OrgProfilePage, OrgUpdatesPage } from '../../src/pages/org/OrgPages';
-import { adminSession, AdminPage, AuditTrailPage, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
+import { adminSession, AdminPage, AuditTrailPage, declineProbeProfileChange, openRecord, PROBE_PROFILE_CHANGE, RecipientDetailPage, RecipientsPage } from '../../src/pages/admin/AdminPages';
 import { pdf, pdfOfSize, png, TEN_MB } from '../../src/data/files';
 import { captureAction, replay, setField, type CapturedAction } from '../../src/utils/multipart';
 import { failIf } from '../../src/utils/blocked';
@@ -15,7 +15,7 @@ import { failIf } from '../../src/utils/blocked';
  * reviewed). Child profiles are NEVER approved here (approval would publish them); approval-dependent cases use the
  * existing public QA child (QA_CHILD_SP_ID / SUB in QA_CHILD_SUBMISSION).
  */
-test.describe.configure({ mode: 'default', timeout: 180_000 });
+test.describe.configure({ mode: 'default', timeout: 600_000 }); // the portal throttles quick submissions ("Too many attempts"): waits of 3 min
 
 const STAMP = (process.env.QA_RUN_ID || 'local').replace(/\D/g, '').slice(0, 12);
 const MARK = `[weekly-${STAMP}]`;
@@ -30,23 +30,47 @@ async function admin(browser: Browser): Promise<{ ctx: BrowserContext; page: Pag
 /** Opens the admin submission whose detail contains `text`; returns its href (or null). */
 async function findSubmission(page: Page, text: string): Promise<string | null> {
   await new AdminPage(page, '/admin/beneficiaries/submissions').open();
-  for (const h of await page.locator('main a[href^="/admin/beneficiaries/submissions/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!))) {
-    await page.goto(h); await page.waitForLoadState('load');
+  // Newest first and capped at 200 rows: this run's submissions are at the top, so only the 40 newest QA rows are opened.
+  const hrefs = await page.locator('main tbody tr', { hasText: 'QA Test Organization' }).locator('a[href^="/admin/beneficiaries/submissions/"]').evaluateAll(as => [...new Set(as.map(a => a.getAttribute('href')!))]);
+  for (const h of hrefs.slice(0, 40)) {
+    await openRecord(page, h, /SUB-[0-9A-F]{8}/);
     if ((await page.locator('main').innerText()).includes(text)) return h;
   }
   return null;
 }
-/** Submits the new-profile form and waits until the child list has one more row. */
+/** Submits the new-profile form and waits for a new SUB-… reference in the child list (not for one more row: the list stops at 200 rows, 2026-12-18). */
 async function submitChild(page: Page, c: OrgChildrenPage, how: 'click' | 'dblclick' = 'click') {
-  const rows = page.locator('main table tbody tr');
-  const before = await rows.count();
+  const refs = async () => (await page.locator('main table tbody').first().innerText()).match(/SUB-[0-9A-F]{8}/g) ?? [];
+  const before = new Set(await refs());
   await (how === 'dblclick' ? c.submitForReview.dblclick() : c.submitForReview.click());
-  await expect.poll(async () => { await page.reload(); return rows.count(); }, { timeout: 60_000, intervals: [3000] }).toBeGreaterThan(before);
+  // Throttled (about 6 quick submissions, seen 2026-12-16): the form keeps its values, so wait and press again.
+  if (how === 'click') for (let i = 0; i < 2 && await page.locator('main').getByText(/too many attempts/i).first().waitFor({ timeout: 4000 }).then(() => true, () => false); i++) {
+    evidence('child submission throttled ("Too many attempts"): waited 3 min');
+    await page.waitForTimeout(180_000); await c.submitForReview.click();
+  }
+  // Read what the form says before the first reload wipes it: a refusal is the useful part of a failure.
+  await page.waitForTimeout(1500);
+  const refused = (await page.locator('main').getByText(/^(keep|enter|choose|add|upload|select|please)\b.*(under|must|characters|required|\.)/i).allInnerTexts().catch(() => [] as string[]))
+    .map(t => t.replace(/\s+/g, ' ').trim()).filter(t => /characters|required|too (long|short)/i.test(t));
+  if (refused.length) evidence(`the form answered: "${[...new Set(refused)].join('" | "').slice(0, 300)}"`);
+  await expect.poll(async () => { await page.reload(); return (await refs()).some(x => !before.has(x)); }, { message: `a new SUB reference in the child list${refused.length ? ` (the form answered: "${refused[0].slice(0, 120)}")` : ''}`, timeout: 60_000, intervals: [3000] }).toBe(true);
 }
 /** A returned profile's card (the <form> itself doesn't contain the reason text). */
 function returnedCard(page: Page, text: string) {
   return page.locator('main :is(section, article, li, div)')
     .filter({ has: page.getByRole('button', { name: /submit again for review/i }) }).filter({ hasText: text }).last();
+}
+/** The returned card opens with an empty, required story (seen 2026-12-16): without it the browser blocks the submit. */
+async function fillStory(card: Locator) {
+  const story = card.locator('[name="story"]');
+  if (!(await story.inputValue())) await story.fill(`QA TEST PROFILE - not a real child ${MARK} resubmitted, automated weekly check.`);
+}
+/** QA Org A's profile is read-only while an earlier run's QA change waits for staff: decline that one first. */
+async function unlockProfile(browser: Browser) {
+  const a = await admin(browser);
+  const r = new RecipientsPage(a.page); await r.open();
+  if (await declineProbeProfileChange(a.page, (await r.detailHrefFor(env.ORG_LEGAL_NAME))!, PROBE_PROFILE_CHANGE)) evidence('declined a QA profile change left by an earlier run');
+  await a.ctx.close();
 }
 async function pendingReview(page: Page): Promise<number> {
   await page.goto('/organization');
@@ -139,9 +163,16 @@ test.describe('OP-05 Child profiles (Org A, never approved)', () => {
     await a.ctx.close();
   });
 
-  test(...tc('TC-OP-05-016', 'Unicode, emoji and line breaks round-trip (submitted in TC-OP-05-027); 10,000-char limit is checked daily'), async ({ browser }) => {
+  test(...tc('TC-OP-05-016', 'Unicode, emoji and line breaks round-trip (own short story); 10,000-char limit is checked daily'), async ({ browser }) => {
+    const page = await orgA(browser);
+    const c = new OrgChildrenPage(page); await c.open();
+    await c.fillValid({ consent: pdf('QA consent') }, `QA TEST PROFILE ${MARK} unicode বারাকাহ শিক্ষা 📚\nبرکت second line, automated weekly check.`);
+    await submitChild(page, c);
+    await page.context().close();
     const a = await admin(browser);
-    expect(await findSubmission(a.page, `${MARK} len1500`)).toBeTruthy();
+    expect(await findSubmission(a.page, `${MARK} unicode`)).toBeTruthy();
+    const shown = await a.page.locator('main').innerText();
+    for (const s of ['বারাকাহ শিক্ষা', '📚', 'برکت']) expect.soft(shown, `${s} kept`).toContain(s);
     const html = await a.page.locator('main').innerHTML();
     expect(html.includes('<br') || /white-space:\s*pre/.test(html) || (await a.page.locator('main').innerText()).includes('\nبرکت'), 'line breaks preserved').toBe(true);
     await a.ctx.close();
@@ -196,11 +227,14 @@ test.describe('OP-05 Child profiles (Org A, never approved)', () => {
     await page.context().close();
   });
 
-  test(...tc('TC-OP-05-014', 'the approved public QA child'), async ({ browser }) => {
+  test(...tc('TC-OP-05-014', 'an approved QA child of Org A'), async ({ browser }) => {
     const page = await orgA(browser);
     const c = new OrgChildrenPage(page); await c.open();
-    const sub = env.get('QA_CHILD_SUBMISSION');
-    await expect(c.main).toContainText(sub);
+    // Any approved profile: the list shows only the 200 newest, so the first QA child is no longer on it (2026-12-18).
+    const row = page.locator('main table tbody tr').filter({ hasText: /Approved/ }).first();
+    await expect(row, 'an approved profile is listed').toBeVisible();
+    const sub = (await row.innerText()).match(/SUB-[0-9A-F]{8}/)![0];
+    evidence(`approved profile ${sub}`);
     expect(await page.locator('main form').filter({ hasText: sub }).count(), 'edit form for the approved profile').toBe(0);
     await page.context().close();
   });
@@ -228,6 +262,7 @@ test.describe('OP-05 Child profiles (Org A, never approved)', () => {
     const c = new OrgChildrenPage(page); await c.open();
     const card = returnedCard(page, `Consent document is unsigned. ${MARK}`);
     await expect(card).toBeVisible();
+    await fillStory(card);
     const consent = card.locator('input[type=file]').first();
     if (await consent.count()) await consent.setInputFiles(pdf('QA signed consent', `weekly-${STAMP}-signed.pdf`));
     await card.getByRole('button', { name: /submit again for review/i }).click();
@@ -239,7 +274,8 @@ test.describe('OP-05 Child profiles (Org A, never approved)', () => {
   test(...tc('TC-OP-05-017', 'Org B replays Org A\'s "submit again" action for A\'s returned profile'), async ({ browser }) => {
     // Return one more of this run's profiles so a returned card exists, then capture A's resubmit (aborted).
     const a = await admin(browser);
-    expect(await findSubmission(a.page, `${MARK} filename-0`)).toBeTruthy();
+    const href = await findSubmission(a.page, `${MARK} filename-0`);
+    expect(href).toBeTruthy();
     const f = a.page.locator('main form', { has: a.page.getByRole('button', { name: 'Return with reason' }) });
     await f.locator('textarea[name="reason"]').fill(`QA IDOR setup ${MARK}`);
     await f.getByRole('button', { name: 'Return with reason' }).click();
@@ -247,11 +283,13 @@ test.describe('OP-05 Child profiles (Org A, never approved)', () => {
     const page = await orgA(browser);
     await new OrgChildrenPage(page).open();
     const card = returnedCard(page, `QA IDOR setup ${MARK}`);
+    await fillStory(card);
     const cap = await captureAction(page, '/organization/children', () => card.getByRole('button', { name: /submit again for review/i }).click());
     const b = await orgB(browser);
     const res = await replay(b.request, cap);
     evidence(`Org B replay → HTTP ${res.status()}`);
-    expect(await findSubmission(a.page, `QA IDOR setup ${MARK}`)).toBeTruthy();
+    await openRecord(a.page, href!, /SUB-[0-9A-F]{8}/);
+    await expect(a.page.locator('main'), 'return reason still there').toContainText(`QA IDOR setup ${MARK}`);
     expect(await a.page.locator('main').innerText(), 'Org B resubmitted Org A\'s profile').toMatch(/Returned/i);
     await page.context().close(); await b.context().close(); await a.ctx.close();
   });
@@ -279,12 +317,42 @@ test.describe('OP-06 Quarterly updates (approved public QA child)', () => {
     return { u, form, child: form.locator('select[name="beneficiaryId"]'), quarter: form.locator('select[name="quarter"]'), progress: form.locator('textarea[name="progress"]'), message: form.locator('textarea[name="sponsorMessage"]') };
   }
 
-  test(...tc('TC-OP-06-003', 'Org A picker lists only its approved child; Org B has none'), async ({ browser }) => {
+  type Form = Awaited<ReturnType<typeof updateForm>>;
+  /** "SP-… · 2026 Q4" of every update already sent: the site takes one update per child and quarter. */
+  const sent = async (page: Page) => (await page.locator('main').innerText()).match(/SP-[0-9A-F]{8} · \d{4} Q\d/g) ?? [];
+  /** Selects a child + quarter without an update yet (newest quarter first); returns "SP-… · 2026 Q4". */
+  async function pickFree(page: Page, f: Form): Promise<string> {
+    const used = new Set(await sent(page));
+    const sps = (await f.child.locator('option').allInnerTexts()).map(t => t.match(/SP-[0-9A-F]{8}/)?.[0]).filter((x): x is string => !!x);
+    const quarters = await f.quarter.locator('option').evaluateAll(os => os.map(o => (o as HTMLOptionElement).value).filter(Boolean));
+    for (const q of quarters) for (const sp of sps) {
+      const slot = `${sp} · ${q.replace('-', ' ')}`;
+      if (used.has(slot)) continue;
+      await pick(f, slot); return slot;
+    }
+    failIf(true, 'Blocked: every approved QA child already has an update for every offered quarter');
+    return '';
+  }
+  async function pick(f: Form, slot: string) {
+    const [sp, q] = slot.split(' · ');
+    await f.child.selectOption((await f.child.locator('option', { hasText: sp }).getAttribute('value'))!);
+    await f.quarter.selectOption(q.replace(' ', '-'));
+  }
+  /** The sent update in the org's list (a <p>; the form's own textarea also holds the text when the site refuses it). */
+  const sentText = (page: Page, text: string) => page.locator('main p').filter({ hasText: text }).first();
+
+  test(...tc('TC-OP-06-003', 'Org A picker lists only its own approved children; Org B has none'), async ({ browser }) => {
     const page = await orgA(browser);
     const { child } = await updateForm(page);
     const opts = (await child.locator('option').allInnerTexts()).map(s => s.trim()).filter(s => !/^Choose/.test(s));
-    expect(opts.length).toBe(1);
-    expect(opts[0]).toContain(env.get('QA_CHILD_SP_ID'));
+    // Checked against the admin list: the org's own list shows only its 200 newest profiles (2026-12-18).
+    const a = await admin(browser);
+    await new AdminPage(a.page, '/admin/beneficiaries').open();
+    const own = (await a.page.locator('main tbody tr').filter({ hasText: env.ORG_LEGAL_NAME }).allInnerTexts()).join(' ').match(/SP-[0-9A-F]{8}/g) ?? [];
+    await a.ctx.close();
+    evidence(`picker offers ${opts.length} children; admin lists ${own.length} beneficiaries of Org A`);
+    expect(opts.join(' ')).toContain(env.get('QA_CHILD_SP_ID'));
+    for (const o of opts) expect.soft(own, `${o} belongs to Org A`).toContain(o.match(/SP-[0-9A-F]{8}/)?.[0]);
     await page.context().close();
     const b = await orgB(browser);
     await new OrgUpdatesPage(b).open();
@@ -306,30 +374,30 @@ test.describe('OP-06 Quarterly updates (approved public QA child)', () => {
   test(...tc('TC-OP-06-001', 'current quarter; admin Program updates checked'), async ({ browser }) => {
     const page = await orgA(browser);
     const f = await updateForm(page);
-    await f.child.selectOption({ index: 1 });
-    await f.quarter.selectOption({ index: 0 });
+    const slot = await pickFree(page, f);
     await f.progress.fill(`QA TEST update ${MARK}: automated weekly check of the quarterly update flow (not real progress).`);
     await f.form.getByRole('button', { name: 'Submit update' }).click();
-    await expect(f.u.main).toContainText(MARK, { timeout: 30_000 });
+    await expect(sentText(page, `${MARK}: automated weekly check`), 'update listed as sent').toBeVisible({ timeout: 30_000 });
+    evidence(`sent for ${slot}`);
     await page.context().close();
     const a = await admin(browser);
     await new AdminPage(a.page, '/admin/beneficiaries/updates').open();
-    const t = (await a.page.locator('main').innerText()).replace(/\s+/g, ' ');
-    expect(t).toContain(env.get('QA_CHILD_SP_ID'));
-    expect(t).toMatch(/Waiting for review/);
+    await expect(a.page.locator('main tbody tr').filter({ hasText: slot }).first()).toContainText(/Waiting for review/);
     await a.ctx.close();
   });
 
   test(...tc('TC-OP-06-007', 'same child + same quarter again'), async ({ browser }) => {
     const page = await orgA(browser);
     const f = await updateForm(page);
-    await f.child.selectOption({ index: 1 });
-    await f.quarter.selectOption({ index: 0 });
+    const offered = (await f.child.locator('option').allInnerTexts()).join(' ');
+    const slot = (await sent(page)).find(x => offered.includes(x.split(' · ')[0])) ?? '';
+    failIf(!slot, 'Blocked: no quarterly update sent yet (see TC-OP-06-001)');
+    await pick(f, slot);
     await f.progress.fill(`QA TEST update ${MARK} duplicate-quarter probe.`);
     await f.form.getByRole('button', { name: 'Submit update' }).click();
     await page.waitForTimeout(3000);
     const t = (await f.u.main.innerText()).replace(/\s+/g, ' ');
-    const copies = (t.match(new RegExp(`${env.get('QA_CHILD_SP_ID')}[^·]*·\\s*\\d{4} Q\\d`, 'g')) || []).length;
+    const copies = (await sent(page)).filter(x => x === slot).length;
     evidence(`after a second update for the same quarter: ${t.match(/(already|duplicate|revision|replac)[^.]*\./i)?.[0] || `${copies} row(s) for the child/quarter`}`);
     expect(/already|duplicate|revision|replac/i.test(t) || copies <= 1, 'silent duplicate for the same child + quarter').toBe(true);
     await page.context().close();
@@ -348,17 +416,15 @@ test.describe('OP-06 Quarterly updates (approved public QA child)', () => {
   test(...tc('TC-OP-06-010', 'admin view (donor-portal half needs a sponsor)'), async ({ browser }) => {
     const page = await orgA(browser);
     const f = await updateForm(page);
-    await f.child.selectOption({ index: 1 });
-    await f.quarter.selectOption({ index: Math.min(1, (await f.quarter.locator('option').count()) - 1) });
+    await pickFree(page, f);
     await f.progress.fill(`QA TEST update ${MARK} xss ${XSS}`);
     await f.form.getByRole('button', { name: 'Submit update' }).click();
-    await page.waitForTimeout(3000);
+    await expect(sentText(page, `${MARK} xss`), 'update listed as sent').toBeVisible({ timeout: 30_000 });
     await page.context().close();
     const a = await admin(browser);
     let dialogs = 0; a.page.on('dialog', d => { dialogs++; d.dismiss(); });
-    await new AdminPage(a.page, '/admin/beneficiaries/updates').open();
-    const link = a.page.locator('main a[href^="/admin/beneficiaries/updates/"]').first();
-    if (await link.count()) { await link.click(); await a.page.waitForLoadState('load'); }
+    expect(await openAdminUpdate(a.page, `${MARK} xss`), 'update found').toBe(true);
+    await expect(a.page.locator('main')).toContainText('<img src=x onerror=alert(1)>');
     expect(dialogs, 'script ran in admin').toBe(0);
     await a.ctx.close();
   });
@@ -367,13 +433,13 @@ test.describe('OP-06 Quarterly updates (approved public QA child)', () => {
   async function openAdminUpdate(page: Page, text: string): Promise<boolean> {
     await new AdminPage(page, '/admin/beneficiaries/updates').open();
     for (const h of await page.locator('main a[href^="/admin/beneficiaries/updates/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!))) {
-      await page.goto(h); await page.waitForLoadState('load');
+      await openRecord(page, h, /SP-[0-9A-F]{8}/);
       if ((await page.locator('main').innerText()).includes(text)) return true;
     }
     return false;
   }
 
-  test(...tc('TC-OP-06-013', 'this run\'s update for the public QA child (no sponsor) approved; org and admin see Approved'), async ({ browser }) => {
+  test(...tc('TC-OP-06-013', 'this run\'s update for an approved QA child approved; org and admin see Approved'), async ({ browser }) => {
     const a = await admin(browser);
     expect(await openAdminUpdate(a.page, `${MARK}: automated weekly check of the quarterly update flow`), 'update found').toBe(true);
     await a.page.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -682,23 +748,39 @@ test.describe('OP-09 Messages (Org A)', () => {
     await a.ctx.close();
   });
 
-  test(...tc('TC-OP-09-005', 'Org B opens Org A\'s ticket thread (portal URL if any) and replays nothing'), async ({ browser }) => {
+  test(...tc('TC-OP-09-005', 'Org A\'s newest ticket (T- reference, UUID from the admin inbox) requested by Org B in every URL shape the portal could use; nothing of it shown'), async ({ browser }) => {
     const page = await orgA(browser);
     await new OrgMessagesPage(page).open();
-    const links = await page.locator('main a[href*="/organization/messages/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!));
+    const list = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
     await page.context().close();
-    evidence(`Org A thread links: ${links.length}`);
-    failIf(!links.length, 'Not applicable: the portal has no per-message URLs (threads open in place)');
+    const ref = (list.match(/T-[0-9A-F]{8}/) || [''])[0];
+    failIf(!ref, 'Blocked: Org A has no ticket (TC-OP-09-001 sends one)');
+    // The message text under the reference, e.g. "QA message probe [weekly-…]".
+    const snippet = (list.split(ref)[1]?.match(/QA [^\[]{3,40}\[[^\]]+\]/) || [''])[0];
+    const a = await admin(browser);
+    await new AdminPage(a.page, '/admin/inbox').open();
+    const href = await a.page.locator(`main a[href^="/admin/inbox/${ref.slice(2).toLowerCase()}"]`).first().getAttribute('href').catch(() => null);
+    await a.ctx.close();
+    const uuid = href?.split('/').pop();
     const b = await orgB(browser);
-    const res = await b.goto(links[0]);
-    expect(await b.locator('main').innerText(), 'Org B sees Org A\'s thread').not.toContain(MARK);
-    evidence(`Org B → HTTP ${res?.status()} ${b.url()}`);
-    await b.context().close();
+    const out: string[] = [];
+    try {
+      const probes = [`/organization/messages/${ref}`, `/organization/messages?ticket=${ref}`, `/organization/messages?id=${ref}`,
+        ...(uuid ? [`/organization/messages/${uuid}`, `/organization/messages?id=${uuid}`, `/organization/messages?thread=${uuid}`, `/organization/messages?ticket=${uuid}`] : [])];
+      for (const p of probes) {
+        const r = await b.goto(p); await b.waitForLoadState('load');
+        const visible = await b.locator('body').innerText(); // visible text only (the RSC payload echoes the path)
+        const leaked = visible.includes(ref) || (!!snippet && visible.includes(snippet));
+        out.push(`${p.replace(uuid || '#', '<uuid>')} → ${r?.status()}${leaked ? ' LEAK' : ''}`);
+        expect(leaked, `${p}: Org A's ticket shown to Org B`).toBe(false);
+      }
+    } finally { evidence(`Org A ticket ${ref}${uuid ? '' : ' (UUID not on the first inbox page)'}; ${out.join('; ')}`); await b.context().close(); }
   });
 });
 
 test.describe('OP-10 Profile (Org A)', () => {
   test(...tc('TC-OP-10-003', 'legalName / registrationNumber injected into the real Propose-changes action'), async ({ browser }) => {
+    await unlockProfile(browser);
     const page = await orgA(browser);
     const p = new OrgProfilePage(page); await p.open();
     const cap = await captureAction(page, p.path, () => p.propose.click());
@@ -714,6 +796,7 @@ test.describe('OP-10 Profile (Org A)', () => {
   });
 
   test(...tc('TC-OP-10-002', 'proposal → staff review on the org record ("Approve changes") → applied in admin and portal'), async ({ browser }) => {
+    await unlockProfile(browser);
     const page = await orgA(browser);
     const p = new OrgProfilePage(page); await p.open();
     const before = await p.field('physicalAddress').inputValue();

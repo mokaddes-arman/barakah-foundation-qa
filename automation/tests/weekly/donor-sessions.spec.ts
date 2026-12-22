@@ -187,7 +187,8 @@ test.describe('Donor sign-in, redirects and sign-out (fresh sessions)', () => {
     expect(s.ok).toBe(true);
     const old = await sessionCookie(s.ctx);
     expect(old, 'session cookie').toBeTruthy();
-    await expect(s.page.locator('main')).toContainText(/\$\d/);
+    // This run's own donor usually has no gifts: either answer proves the private list was on screen.
+    await expect(s.page.locator('main')).toContainText(/\$\d|No donations yet/, { timeout: 30_000 });
     await s.page.locator('header').getByRole('button', { name: 'Sign out' }).click();
     await s.page.waitForURL(u => !u.pathname.startsWith('/portal/donations'), { timeout: 20_000 });
     evidence(`after Sign out: ${new URL(s.page.url()).pathname}`);
@@ -195,7 +196,7 @@ test.describe('Donor sign-in, redirects and sign-out (fresh sessions)', () => {
     const back = new URL(s.page.url()).pathname;
     const backText = back.startsWith('/portal/login') ? '' : (await s.page.locator('main').innerText().catch(() => '')).replace(/\s+/g, ' ');
     evidence(`Back → ${back}`);
-    expect(backText, 'Back shows no private donation data').not.toMatch(/DN-\d{5}|Donor ID D-\d+|RC-DN-/);
+    expect(backText, 'Back shows no private donation data').not.toMatch(/DN-\d{5}|Donor ID D-\d+|RC-DN-|No donations yet|Your gift history/);
     const direct = await s.ctx.request.get('/portal/donations', { maxRedirects: 0 });
     expect(direct.status(), 'direct URL').toBe(307);
     expect(direct.headers()['location']).toContain('/portal/login');

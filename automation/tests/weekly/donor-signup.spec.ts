@@ -73,7 +73,8 @@ async function post(p: string, body: unknown, headers: Record<string, string> = 
   return r;
 }
 const signUp = (email: string, password: string, extra: Record<string, unknown> = {}) =>
-  post('/api/auth/sign-up/email', { name: 'QA Throwaway', email, password, confirmPassword: password, ...extra });
+  // termsAccepted: sent by the register form and required by the site since Dec 2026 (TC-DP-14-002 leaves it out on purpose).
+  post('/api/auth/sign-up/email', { name: 'QA Throwaway', email, password, confirmPassword: password, termsAccepted: true, ...extra });
 /** Sign-up result usable for the case, or a skip when the 15-minute limit still blocks it. */
 function usable(r: Res, what: string): Res {
   failIf(r.status === 429 && LIMITED.test(r.text), `Blocked: sign-up limit (PORTAL_SIGNUP_RATE_LIMITED) still active for ${what}; rerun after 15 minutes`);
@@ -168,9 +169,9 @@ test.describe('Donor sign-up API (throwaway aliases; P1 first)', () => {
     }
   });
 
-  test(...tc('TC-DP-14-002', 'valid fields, no consent field (the register page never sends one either)'), async () => {
+  test(...tc('TC-DP-14-002', 'valid fields, no consent field (the register page sends termsAccepted: true since Dec 2026)'), async () => {
     const email = alias('noconsent');
-    const r = usable(await signUp(email, GOOD), 'the no-consent body');
+    const r = usable(await signUp(email, GOOD, { termsAccepted: undefined }), 'the no-consent body');
     note(email, r.status);
     evidence(`no consent → ${r.status} ${r.text.replace(/"email":"[^"]*"/, '"email":"<alias>"').slice(0, 100)}`);
     expect(r.status, 'sign-up without Terms consent is refused (consent is only checked in the browser)').toBeGreaterThanOrEqual(400);

@@ -1,15 +1,14 @@
 name: QA Base site (public website)
 
-# One of four portal workflows (qa-base-site, qa-donor-portal, qa-admin-portal, qa-org-portal), all called by main-push.yml
-# at the same moment and run IN PARALLEL, one per portal, to finish the whole suite sooner. Inside this workflow the jobs run one after another
-# (they share the QA accounts): one job per test-case type, then this portal's record-creating flows. A red job never stops the next one; a cancelled run does.
-# Lockout checks are NOT here: they lock QA accounts for ~15 min, so main-push.yml runs them after ALL four portals (qa-lockout.yml; start that
-# workflow by hand to run one portal's lockout checks). Until 2026-12-14 a lockout job lived here and always showed as "skipped" under main-push.
-# Every job delivers its OWN report: SCREENSHOTS OF FAILED CASES ONLY (artifact qa-base-<type>-screenshots-N; if the storage quota blocks the upload the
-# screenshots go to the git branch qa-report-parts instead).
-# Manual start: pick one group in "group" to run only that job (default: all).
+# Regression workflow of ONE portal (owner design 2026-12-22). main-push.yml ("QA regression") calls the four portal workflows ONE AFTER
+# ANOTHER (base site > donor > admin > org), never in parallel. Inside this workflow there is one job per testing type, also one after another
+# (they share the QA accounts). A red job never stops the next one; a cancelled run does.
+# To deliver the report fast, every type job skips (QA_SKIP=regression, see playwright.config.ts): the slow cases (slow-cases.json), every P3
+# case and the cases whose bug was rated Low in the last report (automation/ci/low-severity.json). The merged report lists them as
+# "Skipped on purpose". Record-creating flows are not in the regression (start qa-write-flows.yml by hand); lockout checks: qa-lockout.yml.
+# Every job uploads its report as results only (no screenshots, no traces): artifact qa-base-<type>-report-N.
+# Manual start: pick one type in "group" to run only that job (default: all).
 on:
-  # Called by main-push.yml (the one workflow that starts on every push to main). Can still be started by hand.
   workflow_call:
     inputs:
       group:
@@ -18,18 +17,18 @@ on:
   workflow_dispatch:
     inputs:
       group:
-        description: 'Which group to run'
+        description: 'Which testing type to run'
         type: choice
-        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit, Slow, write-email-contact]
+        options: [all, Functional, Security, Integration, Accessibility, UI, Validation, Edge, API, Responsive, Negative, SEO, Performance, Audit]
         default: all
 
-# Per portal, so the four portals never wait for each other. A new run waits for the running one of the SAME portal.
+# A new run of this portal waits for the running one (shared QA accounts); it does not cancel it.
 concurrency:
   group: qa-base-site
   cancel-in-progress: false
 
 permissions:
-  contents: write # only to save screenshots to the qa-report-parts branch when the artifact quota blocks the upload
+  contents: write # only to save a job report to the qa-report-parts branch when the artifact quota blocks the upload
 
 jobs:
   functional:
@@ -39,7 +38,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Functional
-      speed: fast
     secrets: inherit
 
   security:
@@ -50,7 +48,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Security
-      speed: fast
     secrets: inherit
 
   integration:
@@ -61,7 +58,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Integration
-      speed: fast
     secrets: inherit
 
   accessibility:
@@ -72,7 +68,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Accessibility
-      speed: fast
     secrets: inherit
 
   ui:
@@ -83,7 +78,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: UI
-      speed: fast
     secrets: inherit
 
   validation:
@@ -94,7 +88,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Validation
-      speed: fast
     secrets: inherit
 
   edge:
@@ -105,7 +98,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Edge
-      speed: fast
     secrets: inherit
 
   api:
@@ -116,7 +108,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: API
-      speed: fast
     secrets: inherit
 
   responsive:
@@ -127,7 +118,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Responsive
-      speed: fast
     secrets: inherit
 
   negative:
@@ -138,7 +128,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Negative
-      speed: fast
     secrets: inherit
 
   seo:
@@ -149,7 +138,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: SEO
-      speed: fast
     secrets: inherit
 
   performance:
@@ -160,7 +148,6 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Performance
-      speed: fast
     secrets: inherit
 
   audit:
@@ -171,28 +158,4 @@ jobs:
       portal: base
       projects: '--project=public --project=api'
       tag: Audit
-      speed: fast
-    secrets: inherit
-
-  # Slow cases (slow-cases.json: email waits, long polls, heavy pages) of this portal: one LATER group, after every quick type group.
-  slow:
-    needs: audit
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'Slow') }}
-    uses: ./.github/workflows/qa-category.yml
-    with:
-      portal: base
-      projects: '--project=public --project=api'
-      tag: Slow
-      speed: slow
-    secrets: inherit
-
-  w-email-contact:
-    needs: slow
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.group == 'all' || inputs.group == 'write-email-contact') }}
-    uses: ./.github/workflows/qa-write-part.yml
-    with:
-      portal: base
-      name: email-contact
-      files: 'weekly/email-flows weekly/contact weekly/chat weekly/load-smoke'
-      timeout: 60
     secrets: inherit

@@ -1,10 +1,10 @@
+import crypto from 'crypto';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { AdminLoginPage, AdminPage, adminSession, AuditTrailPage, UsersPage } from '../../src/pages/admin/AdminPages';
 import { captureAction, replay, setField } from '../../src/utils/multipart';
-import { failIf } from '../../src/utils/blocked';
 
 /**
  * WEEKLY Users & Roles writes. Never changes the shared QA role users: each run creates temporary users
@@ -63,6 +63,8 @@ async function softDelete(page: Page, username: string) {
 
 const U_MAIN = `qa_tmp_${SHORT}`;
 const U_EXTRA = `qa_tmpx_${SHORT}`;
+const U_SA = `qa_tmps_${SHORT}`;  // temporary Super Admin (TC-AP-13-016)
+const U_ESC = `qa_tmpe_${SHORT}`; // temporary Donor Support user (TC-AP-13-018)
 
 test.describe('AP-13 Users & Roles (temporary users, deleted at the end)', () => {
   // Clean-up (soft-delete this run's temp users, reset Finance) is in src/support/global-teardown.ts: an afterAll
@@ -290,11 +292,98 @@ test.describe('AP-13 Users & Roles (temporary users, deleted at the end)', () =>
     await a.ctx.close();
   });
 
-  test(...tc('TC-AP-13-016', 'needs a single Super Admin'), async () => {
-    failIf(true, 'Not applicable on staging: two Super Admins exist (ADMIN_USER and QA_ADMIN_USER); demoting either to test the guard would lock people out');
+  /** The users-list row of a username ("" when it is no longer listed). */
+  const rowOf = async (page: Page, username: string) => {
+    const u = new UsersPage(page); await u.open();
+    return (await u.main.locator('tr', { hasText: `@${username}` }).first().innerText().catch(() => '')).replace(/\s+/g, ' ').replace(/[\w.+-]+@[\w.-]+/g, '<email>');
+  };
+  /** Sets a temp user back to Super Administrator / Active through the shared admin session (undo of an accepted own-account change). */
+  const restoreSuper = async (page: Page, href: string) => {
+    await page.goto(href);
+    const f = page.locator('main form', { has: page.getByRole('button', { name: 'Save changes' }) });
+    await f.locator('[name="roleId"]').selectOption({ label: 'Super Administrator' });
+    await f.locator('[name="isActive"]').selectOption({ label: 'Active' });
+    await f.getByRole('button', { name: 'Save changes' }).click(); await page.waitForTimeout(2000);
+  };
+
+  test(...tc('TC-AP-13-016', 'this run\'s TEMPORARY Super Admin tries role change, Inactive and Delete on its OWN account. The shared Super Admins are never touched; staging keeps other Super Admins, so an accepted change locks nobody out (undone at once)'), async ({ browser }) => {
+    test.setTimeout(300_000);
+    const a = await admin(browser);
+    const pw = `QaSa#${crypto.randomBytes(12).toString('base64url')}9`; // a Super Admin: never the guessable run password
+    await createUser(a.page, { username: U_SA, role: 'Super Administrator', password: pw });
+    const href = await editHref(a.page, U_SA);
+    expect(href, 'temporary Super Admin created').toBeTruthy();
+    const supers = (await new UsersPage(a.page).bodyText()).match(/Super Administrator/g)?.length ?? 0;
+    const accepted: string[] = [], tried: string[] = [];
+    try {
+      const attempts: Array<[string, (f: import('@playwright/test').Locator) => Promise<unknown>, RegExp]> = [
+        ['role → Board / Auditor', f => f.locator('[name="roleId"]').selectOption({ label: 'Board / Auditor' }), /Board \/ Auditor/],
+        ['status → Inactive', f => f.locator('[name="isActive"]').selectOption({ label: 'Inactive' }), /Inactive/],
+      ];
+      for (const [what, change, changed] of attempts) {
+        const s = await signIn(browser, U_SA, pw);
+        expect(s.ok, `temporary Super Admin signs in: ${s.msg}`).toBe(true);
+        await s.page.goto(href!); await s.page.waitForLoadState('load');
+        const f = s.page.locator('main form', { has: s.page.getByRole('button', { name: 'Save changes' }) });
+        await change(f);
+        await f.getByRole('button', { name: 'Save changes' }).click(); await s.page.waitForTimeout(2500);
+        const msg = ((await s.page.locator('main').innerText().catch(() => '')).match(/[^.\n]*(cannot|can't|not allowed|at least one|last|own account|yourself)[^.\n]*/i) || ['(no message)'])[0].trim();
+        await s.ctx.close();
+        const row = await rowOf(a.page, U_SA);
+        tried.push(`${what}: "${msg.slice(0, 120)}" → row "${row.slice(0, 120)}"`);
+        if (changed.test(row)) { accepted.push(what); await restoreSuper(a.page, href!); }
+      }
+      // Delete last: if it is accepted the account is gone (soft delete), which is the end state anyway.
+      const s = await signIn(browser, U_SA, pw);
+      expect(s.ok, `temporary Super Admin signs in: ${s.msg}`).toBe(true);
+      s.page.on('dialog', d => void d.accept());
+      await s.page.goto(href!); await s.page.waitForLoadState('load');
+      await s.page.locator('main form', { has: s.page.getByRole('button', { name: 'Delete' }) }).getByRole('button', { name: 'Delete' }).click();
+      const ok = s.page.getByRole('dialog').getByRole('button', { name: /delete|confirm|yes/i }).last();
+      if (await ok.isVisible().catch(() => false)) await ok.click();
+      await s.page.waitForTimeout(2500);
+      const msg = ((await s.page.locator('main').innerText().catch(() => '')).match(/[^.\n]*(cannot|can't|not allowed|at least one|last|own account|yourself)[^.\n]*/i) || ['(no message)'])[0].trim();
+      await s.ctx.close();
+      const row = await rowOf(a.page, U_SA);
+      tried.push(`delete own account: "${msg.slice(0, 120)}" → ${row ? 'still listed' : 'removed from the list'}`);
+      if (!row) accepted.push('delete');
+    } finally {
+      evidence(`Super Administrator rows before: ${supers} (staging has other Super Admins). ${tried.join('; ')}`);
+      if (await editHref(a.page, U_SA)) await softDelete(a.page, U_SA); // teardown also removes qa_tmps_<short>
+      await a.ctx.close();
+    }
+    // Owner decision 2026-12-21: own-account role change, deactivation and delete must all be refused, whatever the number of Super Admins.
+    expect(accepted, 'a Super Admin can demote, deactivate or delete its OWN account (must be refused, so the system can never be left without a Super Admin)').toEqual([]);
   });
 
-  test(...tc('TC-AP-13-018', 'precondition not reachable'), async () => {
-    failIf(true, 'Not applicable: Users & Roles cannot be granted as extra access (extra areas: Donors … Settings), so no non-super user can edit accounts');
+  test(...tc('TC-AP-13-018', 'this run\'s temporary Donor Support user (Users & Roles cannot be given as extra access, so no non-super user can open the form) replays the user-edit save action on its OWN account with role = Super Administrator'), async ({ browser }) => {
+    const a = await admin(browser);
+    try {
+      await createUser(a.page, { username: U_ESC, role: 'Donor Support' });
+      const href = await editHref(a.page, U_ESC);
+      expect(href, 'temporary Donor Support user created').toBeTruthy();
+      // The request the attacker would send, built by the real form and aborted before it reaches the server.
+      await a.page.goto(href!);
+      const f = a.page.locator('main form', { has: a.page.getByRole('button', { name: 'Save changes' }) });
+      await f.locator('[name="roleId"]').selectOption({ label: 'Super Administrator' });
+      const cap = await captureAction(a.page, href!, () => f.getByRole('button', { name: 'Save changes' }).click());
+      const s = await signIn(browser, U_ESC, TMP_PASSWORD);
+      expect(s.ok, `temporary user signs in: ${s.msg}`).toBe(true);
+      await s.page.goto(href!);
+      const opened = new URL(s.page.url()).pathname === href;
+      const res = await replay(s.ctx.request, cap);
+      const body = (await res.text()).slice(0, 4000);
+      await s.page.goto('/admin'); await s.page.waitForLoadState('load');
+      const sidebar = (await new AdminPage(s.page).sidebarLinks()).map(([l]) => l);
+      await s.ctx.close();
+      const row = await rowOf(a.page, U_ESC);
+      evidence(`edit page opened by the user: ${opened}; replay → HTTP ${res.status()} ${res.headers()['location'] ?? ''} ${body.match(/not (allowed|authori[sz]ed|permitted)|forbidden|unauthori[sz]ed/i)?.[0] ?? ''}; row after: "${row.slice(0, 140)}"; its sidebar after: ${sidebar.join(', ')}`);
+      expect(row, 'the user\'s role is unchanged (Donor Support)').toMatch(/Donor Support/);
+      expect(row, 'role tampered to Super Administrator').not.toMatch(/Super Administrator/);
+      expect(sidebar, 'Users & Roles reached after the tampered request').not.toContain('Users & Roles');
+    } finally {
+      if (await editHref(a.page, U_ESC)) await softDelete(a.page, U_ESC); // teardown also removes qa_tmpe_<short>
+      await a.ctx.close();
+    }
   });
 });

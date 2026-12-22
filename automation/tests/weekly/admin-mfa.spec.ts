@@ -3,7 +3,7 @@ import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE } from '../../src/config/paths';
 import { AdminLoginPage, AdminPage, AuditTrailPage, UsersPage } from '../../src/pages/admin/AdminPages';
-import { totp, totpSecondsLeft, wrongTotp } from '../../src/utils/totp';
+import { siteNow, syncSiteClock, totp, totpSecondsLeft, wrongTotp } from '../../src/utils/totp';
 
 /**
  * WEEKLY admin MFA on a temporary user "qa_tmpm_<short>" (soft-deleted by global-teardown). Never touches
@@ -46,14 +46,21 @@ async function codeStep(page: Page, code: string): Promise<boolean> {
   return page.waitForURL(u => !/\/admin\/(login|mfa)/.test(u.pathname) && !u.pathname.includes('verify'), { timeout: 15_000 })
     .then(async () => !(await codeInput(page).isVisible().catch(() => false)), () => false);
 }
-/** A code with at least `min` seconds left in its window. */
+/**
+ * A code with at least `min` seconds left in its window, never from a window already used: the site refuses a used
+ * code (TC-AP-01-019), so the code that confirmed the setup cannot sign in as well.
+ */
+let usedWindow = 0;
 async function freshCode(page: Page, min = 8): Promise<string> {
-  if (totpSecondsLeft() < min) await page.waitForTimeout(totpSecondsLeft() * 1000 + 500);
+  const window = () => Math.floor(siteNow() / 30_000);
+  if (totpSecondsLeft() < min || window() <= usedWindow) await page.waitForTimeout(totpSecondsLeft() * 1000 + 500);
+  usedWindow = window();
   return totp(secret);
 }
 
 test.describe('AP-01.5 MFA (temporary admin user, deleted at the end)', () => {
   test.beforeAll(async ({ browser }) => {
+    await syncSiteClock(env.BASE_URL);
     const ctx = await browser.newContext({ storageState: ADMIN_STATE }); const page = await ctx.newPage();
     const users = new UsersPage(page); await users.open();
     if (!(await users.main.locator('tr', { hasText: `@${USER}` }).count())) {

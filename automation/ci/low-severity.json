@@ -1,0 +1,31 @@
+{
+ "note": "Cases whose bug was rated Low in the last report: skipped by the regression (QA_SKIP=regression), re-checked by the last-failures workflow.",
+ "source": "report of 2026-12-21 (local run 2026-12-16/18 + verification runs 2026-12-21)",
+ "ids": [
+  "TC-AP-11-001",
+  "TC-AP-11-003",
+  "TC-AP-14-012",
+  "TC-AP-19-010",
+  "TC-AP-20-007",
+  "TC-BS-04-003",
+  "TC-BS-05-037",
+  "TC-BS-06-009",
+  "TC-BS-06-011",
+  "TC-BS-09-010",
+  "TC-DP-03-021",
+  "TC-DP-08-006",
+  "TC-DP-08-007",
+  "TC-DP-08-008",
+  "TC-DP-09-011",
+  "TC-DP-09-012",
+  "TC-DP-12-010",
+  "TC-DP-15-012",
+  "TC-DP-15-018",
+  "TC-OP-02-011",
+  "TC-OP-05-028",
+  "TC-OP-07-011",
+  "TC-OP-09-007",
+  "TC-OP-10-005",
+  "TC-OP-13-018"
+ ]
+}

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { BugRow, CLASSIFICATIONS, CLASS_HELP, ReportData, severityFor } from './model';
+import { BugRow, CLASSIFICATIONS, CLASS_HELP, ReportData, resultLine, severityFor } from './model';
 
 const SEV_ORDER = { Critical: 0, High: 1, Medium: 2, Low: 3 } as const;
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -28,7 +28,7 @@ export function writeBugReports(data: ReportData, runDir: string) {
   md.push(`# Bug report: ${data.run.runId}`, '');
   md.push(`- **Environment:** ${data.run.baseUrl}`);
   md.push(`- **Run finished:** ${data.run.finishedAt.replace('T', ' ').slice(0, 19)} UTC · ${data.run.browser} · Playwright ${data.run.playwrightVersion}`);
-  md.push(`- **Result:** ${data.totals.total} tests · ${data.totals.passed} passed · ${data.totals.failed} failed · ${data.totals.flaky} flaky · ${data.totals.skipped} skipped`);
+  md.push(`- **Result:** ${resultLine(data.totals)}`);
   md.push(`- **Bugs:** ${bugs.length} (${classLine}) · Critical ${count('Critical')} · High ${count('High')} · Medium ${count('Medium')} · Low ${count('Low')}`, '');
   md.push('**Classification** (every bug has exactly one):', '', ...CLASSIFICATIONS.map(c => `- *${c}*: ${CLASS_HELP[c]}`), '');
   if (!bugs.length) md.push('_No failures in this run._', '');

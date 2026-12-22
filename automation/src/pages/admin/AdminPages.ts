@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { totp, totpSecondsLeft } from '../../utils/totp';
+import { siteNow, syncSiteClock, totp, totpSecondsLeft } from '../../utils/totp';
 
 export class AdminLoginPage extends BasePage {
   readonly path = '/admin/login';
@@ -47,11 +47,12 @@ export async function signInAdmin(page: Page, user: string, password: string, to
   ]);
   if (step === 'admin' && !(await code.isVisible().catch(() => false))) return;
   if (!totpSecret) throw new Error(`Admin "${user}" asks for an MFA code. Add its setup key to .env / CI secrets as ADMIN_TOTP_SECRET (see automation/README.md).`);
+  await syncSiteClock(new URL(page.url()).origin);
   if (totpSecondsLeft() < 8) await page.waitForTimeout(totpSecondsLeft() * 1000 + 500); // don't submit a code about to expire
   // The site refuses a code that was already used (TC-AP-01-019), and setup + TC-AP-01-001 sign in within seconds of
   // each other in separate processes: remember the last window used and wait for the next one if needed.
   const used = path.join(os.tmpdir(), `barakah-totp-${crypto.createHash('sha256').update(totpSecret).digest('hex').slice(0, 12)}.txt`);
-  const window = () => Math.floor(Date.now() / 30_000);
+  const window = () => Math.floor(siteNow() / 30_000);
   const last = Number(fs.existsSync(used) ? fs.readFileSync(used, 'utf8') : 0);
   if (window() <= last) await page.waitForTimeout(totpSecondsLeft() * 1000 + 500);
   fs.writeFileSync(used, String(window()));
@@ -510,10 +511,21 @@ export async function clickAndSave(page: Page, button: Locator) {
   await page.waitForLoadState('load'); await page.waitForTimeout(500);
 }
 
+/** Any run's QA marker in a proposed profile change ("weekly-<stamp>" address, "+takeover<stamp>@" contact email). */
+export const PROBE_PROFILE_CHANGE = /weekly-\d+|\+takeover\d+@/;
+
+/** Opens a record and waits until its detail (matching `ready`) has streamed in: read right after "load", `main` can still be a skeleton. */
+export async function openRecord(page: Page, href: string, ready: RegExp) {
+  await page.goto(href); await page.waitForLoadState('load');
+  await page.waitForFunction(re => new RegExp(re).test(document.querySelector('main')?.innerText ?? ''), ready.source, { timeout: 15_000 }).catch(() => undefined);
+}
+
 export async function returnProbeSubmissions(page: Page, orgName: string, marker: string): Promise<string[]> {
   // The submissions list is capped (no pagination), so also collect the "Waiting for staff" links from the org record(s).
   const list = new AdminPage(page, '/admin/beneficiaries/submissions'); await list.open();
-  const hrefs = new Set(await page.locator('main a[href^="/admin/beneficiaries/submissions/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!)));
+  // Only rows still "Waiting for review" can be returned; opening all 200 listed rows took minutes and crashed the page (2026-12-17).
+  const hrefs = new Set(await page.locator('main tbody tr', { hasText: /Waiting for review/ }).filter({ hasText: orgName })
+    .locator('a[href^="/admin/beneficiaries/submissions/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!)));
   const orgs = new RecipientsPage(page); await orgs.open();
   const orgHrefs = await orgs.bodyRows().filter({ hasText: orgName }).locator('a[href^="/admin/recipients/"]').evaluateAll(as => [...new Set(as.map(a => a.getAttribute('href')!))]);
   for (const o of orgHrefs) {
@@ -523,7 +535,7 @@ export async function returnProbeSubmissions(page: Page, orgName: string, marker
   }
   const done: string[] = [];
   for (const h of hrefs) {
-    await page.goto(h); await page.waitForLoadState('load');
+    await openRecord(page, h, /SUB-[0-9A-F]{8}/);
     const t = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
     if (!t.includes(orgName) || !t.includes(marker)) continue;
     const form = page.locator('main form', { has: page.getByRole('button', { name: 'Return with reason' }) });
@@ -543,7 +555,7 @@ export async function returnProbeUpdates(page: Page, marker: string): Promise<nu
     const hrefs = await page.locator('main a[href^="/admin/beneficiaries/updates/"]').evaluateAll(as => as.map(a => a.getAttribute('href')!));
     let did = false;
     for (const h of hrefs) {
-      await page.goto(h); await page.waitForLoadState('load');
+      await openRecord(page, h, /SP-[0-9A-F]{8}/);
       const form = page.locator('main form', { has: page.getByRole('button', { name: 'Return with reason' }) });
       if (!(await page.locator('main').innerText()).includes(marker) || !(await form.count())) continue;
       await form.locator('textarea[name="reason"]').fill('QA automation artefact, returned automatically.');
@@ -556,12 +568,13 @@ export async function returnProbeUpdates(page: Page, marker: string): Promise<nu
 }
 
 /** Declines a pending profile-change request on a QA org when the proposed values contain `marker`. */
-export async function declineProbeProfileChange(page: Page, orgHref: string, marker: string): Promise<boolean> {
+export async function declineProbeProfileChange(page: Page, orgHref: string, marker: string | RegExp): Promise<boolean> {
   await page.goto(orgHref); await page.waitForLoadState('load');
   await page.getByRole('heading', { name: 'Due-diligence status' }).waitFor({ timeout: 30_000 }).catch(() => undefined);
   const form = page.locator('main form', { has: page.getByRole('button', { name: 'Do not approve' }) });
   if (!(await form.count())) return false;
-  const section = page.locator('main :is(section, div)').filter({ has: form }).filter({ hasText: marker }).last();
+  // Not filter({ has: form }): `form` starts at "main", so it never matches inside a section and nothing was ever declined (2026-12-17).
+  const section = page.locator('#profile-change').filter({ hasText: marker });
   if (!(await section.count())) return false;
   await form.locator('input[name="note"]').fill('QA automation artefact, declined automatically.').catch(() => undefined);
   await clickAndSave(page, form.getByRole('button', { name: 'Do not approve' }));

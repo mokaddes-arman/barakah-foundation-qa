@@ -80,9 +80,27 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
     await row.click(); await a.page.waitForLoadState('load');
     // The detail panel streams in after the click (a blank skeleton first).
     await expect(a.page.locator('main')).toContainText(OK_MESSAGE.slice(0, 40), { timeout: 30_000 });
-    const t = (await a.page.locator('main').innerText()).replace(/\s+/g, ' ');
-    for (const want of [NAME('ok'), QA_EMAIL, 'Zakat Question', OK_MESSAGE]) expect.soft(t, want).toContain(want);
-    expect.soft(t, 'timestamp').toMatch(/\d{4}|\bago\b|AM|PM/);
+    // Retrying checks: the panel can re-render to an empty skeleton between two reads (2026-12-17).
+    for (const want of [NAME('ok'), QA_EMAIL, 'Zakat Question', OK_MESSAGE]) await expect.soft(a.page.locator('main'), want).toContainText(want);
+    expect.soft((await a.page.locator('main').innerText()).replace(/\s+/g, ' '), 'timestamp').toMatch(/\d{4}|\bago\b|AM|PM/);
+    await a.close();
+  });
+
+  // 016 and 017 stay right after the submission: a failure further down restarts the worker, and afterAll then deletes this row.
+  test(...tc('TC-BS-04-016', 'uses the TC-BS-04-008 submission; current mailbox state; support-mailbox delivery needs mailbox access'), async ({ browser }) => {
+    failIf(!okConfirmation, 'Blocked: the TC-BS-04-008 submission did not run');
+    expect(okConfirmation, 'misleading error to the visitor').not.toMatch(/could not send|failed|error/i);
+    const a = await adminContact(browser);
+    await expect(rowsNamed(a.page, NAME('ok')).first(), 'record saved').toBeVisible();
+    const mail = new AdminPage(a.page, '/admin/email-accounts'); await mail.open();
+    evidence(`mailboxes enabled: ${(await mail.bodyText()).match(/ENABLED (\d+)/)?.[1]}`);
+    await a.close();
+  });
+
+  test(...tc('TC-BS-04-017', 'Bangla + Arabic + emoji carried by the TC-BS-04-008 submission'), async ({ browser }) => {
+    const a = await adminContact(browser);
+    await rowsNamed(a.page, NAME('ok')).first().click(); await a.page.waitForLoadState('load');
+    await expect(a.page.locator('main')).toContainText(UNICODE);
     await a.close();
   });
 
@@ -198,23 +216,6 @@ test.describe('BS-04 Contact form (weekly, rows deleted afterwards)', () => {
     const entry = rows.find(r => r.includes(id)) ?? rows.find(r => /conversation|contact (message|submission)/i.test(r) && /delet|remov/i.test(r)) ?? '';
     evidence(`audit: ${entry || '(no entry for the deletion)'}`);
     expect(entry, `deletion of conversation ${id} recorded in the Audit Trail`).toMatch(/delet|remov/i);
-    await a.close();
-  });
-
-  test(...tc('TC-BS-04-016', 'uses the TC-BS-04-008 submission; current mailbox state; support-mailbox delivery needs mailbox access'), async ({ browser }) => {
-    failIf(!okConfirmation, 'Blocked: the TC-BS-04-008 submission did not run');
-    expect(okConfirmation, 'misleading error to the visitor').not.toMatch(/could not send|failed|error/i);
-    const a = await adminContact(browser);
-    await expect(rowsNamed(a.page, NAME('ok')).first(), 'record saved').toBeVisible();
-    const mail = new AdminPage(a.page, '/admin/email-accounts'); await mail.open();
-    evidence(`mailboxes enabled: ${(await mail.bodyText()).match(/ENABLED (\d+)/)?.[1]}`);
-    await a.close();
-  });
-
-  test(...tc('TC-BS-04-017', 'Bangla + Arabic + emoji carried by the TC-BS-04-008 submission'), async ({ browser }) => {
-    const a = await adminContact(browser);
-    await rowsNamed(a.page, NAME('ok')).first().click(); await a.page.waitForLoadState('load');
-    await expect(a.page.locator('main')).toContainText(UNICODE);
     await a.close();
   });
 

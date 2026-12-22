@@ -79,6 +79,8 @@ test.describe('AP-06 / AP-08 Beneficiaries & recipient organizations (view only)
     const href = await page.locator('main a[href^="/admin/beneficiaries/submissions/"]').first().getAttribute('href').catch(() => null);
     failIf(!href, 'No submissions yet');
     await page.goto(href!);
+    // Auto-wait for the detail to render: reading the text straight after goto returned "" on CI and locally (2026-12-14).
+    await expect(list.main, 'submission id shown').toContainText(/SUB-[0-9A-F]{8}/, { timeout: 15_000 });
     const text = await list.bodyText();
     expect(text).toMatch(/SUB-[0-9A-F]{8}/);
     expect(text).toMatch(/From .+ \(RO-[0-9A-F]{8}\)/);

@@ -1,0 +1,123 @@
+name: QA report (reusable)
+
+# Merges the job reports of this run into ONE report and emails it BUGS-ONLY (no screenshots: CI takes none since 2026-12-22) to
+# BUG_REPORT_TO. Called twice by main-push.yml:
+#   kind=recheck     parts qa-lf-* only, scoped to the cases of automation/ci/last-failures.json: fixed / still failing / not re-checked / skipped
+#   kind=regression  every part of the run (last-failures + regression type jobs): the combined report. Cases left out on purpose are
+#                    listed as "Skipped on purpose" with their reason (QA_SKIP_RULES), never as failures.
+# A case that ran in both the re-check and the regression keeps its failure if either run failed (rule of reporters/merge-reports.ts).
+on:
+  workflow_call:
+    inputs:
+      kind:
+        type: string
+        required: true
+      pattern:
+        description: 'Artifact names to merge (glob)'
+        type: string
+        required: true
+      skip_rules:
+        description: 'QA_SKIP_RULES of merge-reports.ts (lockout, write, slow, p3, low)'
+        type: string
+        default: ''
+
+permissions:
+  actions: read
+  contents: write # only to save the merged report to the qa-report-parts branch when the artifact quota blocks the upload
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: automation
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download the job reports
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: ${{ inputs.pattern }}
+          path: automation/parts
+
+      # Jobs whose artifact upload hit the storage quota saved their report on the git branch qa-report-parts instead.
+      - name: Add the reports kept on the fallback branch
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_id }}
+          PATTERN: ${{ inputs.pattern }}
+        run: |
+          tmp=$(mktemp -d)
+          if git clone -q --depth 1 --branch qa-report-parts "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tmp" 2>/dev/null && [ -d "$tmp/run-$RUN" ]; then
+            mkdir -p automation/parts
+            for d in "$tmp/run-$RUN"/*/; do n=$(basename "$d"); case "$n" in $PATTERN) [ -d "automation/parts/$n" ] || cp -r "$d" "automation/parts/$n";; esac; done
+            echo "added reports from the fallback branch"
+          else
+            echo "nothing on the fallback branch for this run"
+          fi
+          echo "$(ls automation/parts 2>/dev/null | wc -l) job reports in total"
+
+      - name: Merge into one report
+        env:
+          QA_DOCS_DIR: ${{ github.workspace }}/docs/qa/04-test-cases
+          QA_SCOPE_FILE: ${{ inputs.kind == 'recheck' && 'ci/last-failures.json' || '' }}
+          QA_SKIP_RULES: ${{ inputs.skip_rules }}
+          QA_RUN_ID: qa-${{ inputs.kind }}-${{ github.run_number }}
+        run: npm run report:merge -- parts report-out -
+
+      - name: Report in the job summary
+        if: always()
+        run: |
+          if [ -f report-out/bug-report.md ]; then
+            { echo "## ${{ inputs.kind == 'recheck' && 'Last-failures re-check' || 'Regression report' }}"; echo; head -c 900000 report-out/bug-report.md; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report was produced (no job report found)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the report
+        if: always()
+        id: upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: ${{ inputs.kind }}-summary-${{ github.run_number }} # not "qa-*-report-*", so a later merge never picks it up as a job report
+          path: automation/report-out/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Fallback - save the report to branch qa-report-parts
+        if: always() && steps.upload.outcome == 'failure'
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_id }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/report-out ${{ inputs.kind }}-summary-${{ github.run_number }}
+
+      # SMTP_* are repository secrets (mirrors of .env); the recipient list can be changed with the repository variable BUG_REPORT_TO.
+      - name: Email the report (bugs only, no screenshots)
+        if: always()
+        continue-on-error: true
+        env:
+          REPORT_KIND: ${{ inputs.kind }}
+          BUG_REPORT_TO: ${{ vars.BUG_REPORT_TO || 'liton@globalsoftel.com' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_SECURE: ${{ secrets.SMTP_SECURE }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+        run: |
+          if [ -f report-out/results.json ]; then node scripts/send-bug-report.cjs report-out
+          else echo "::error::No merged report to email"; exit 1; fi

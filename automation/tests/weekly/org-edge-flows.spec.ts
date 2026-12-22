@@ -289,6 +289,8 @@ test.describe('DP-13 Settings → donor portal (restored)', () => {
 async function menuOrder(page: Page): Promise<string[]> {
   await page.goto('/admin/content'); await page.waitForLoadState('load');
   await page.locator('main [aria-roledescription="sortable"]').first().waitFor({ timeout: 30_000 });
+  // Keys pressed before the list is interactive are ignored: without this wait the order was never restored (2026-12-16).
+  await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
   return page.locator('main [aria-roledescription="sortable"]').evaluateAll(hs => hs.map(h => (h.getAttribute('aria-label') || '').replace('Drag to reorder ', '')));
 }
 const menuHandle = (page: Page, label: string) => page.getByRole('button', { name: `Drag to reorder ${label}`, exact: true });

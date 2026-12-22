@@ -84,7 +84,12 @@ test.describe('Volume and timing (read-only, real staging volume)', () => {
     const now = new Date();
     const expectLabels = Array.from({ length: 6 }, (_, i) => MONTHS[(now.getUTCMonth() - 5 + i + 12) % 12]);
     const labels = seg.match(new RegExp(`\\b(${MONTHS.join('|')})\\b`, 'g')) ?? [];
-    const values = [...seg.matchAll(/\$([\d,]+(?:\.\d{2})?)/g)].map(m => money(m[1]));
+    // Bars of $1,000 and more are shortened ("$1.5k"), so they are only exact to half of the last digit shown.
+    const bars = [...seg.matchAll(/\$([\d,]+(?:\.\d+)?)(k?)/gi)].map(m => {
+      const unit = m[2] ? 1000 : 1; const digits = m[1].split('.')[1]?.length ?? 0;
+      return { value: Number(m[1].replace(/,/g, '')) * unit, slack: m[2] ? (unit / 10 ** digits) / 2 : 0 };
+    });
+    const values = bars.map(b => b.value);
     expect(labels.slice(-6), 'last 6 UTC months, oldest first').toEqual(expectLabels);
     expect(values.length, '6 bar values').toBe(6);
     const empty = /No completed donations in the last 6 months yet\./.test(seg);
@@ -106,7 +111,8 @@ test.describe('Volume and timing (read-only, real staging volume)', () => {
       const lo = sum(inMonth) - sum(lastOfMonth); const hi = sum(inMonth) + sum(lastOfPrev);
       const bar = cents(values[i]);
       evidence(`${MONTHS[mi]} ${y}: bar $${values[i].toFixed(2)}; paid gifts dated in the month $${(sum(inMonth) / 100).toFixed(2)} (${inMonth.length})${lo !== hi ? `, boundary range $${(lo / 100).toFixed(2)}–$${(hi / 100).toFixed(2)}` : ''}`);
-      if (bar < lo || bar > hi) problems.push(`${MONTHS[mi]} ${y}: bar $${values[i]} outside $${lo / 100}–$${hi / 100}`);
+      const slack = cents(bars[i].slack);
+      if (bar < lo - slack || bar > hi + slack) problems.push(`${MONTHS[mi]} ${y}: bar $${values[i]} outside $${lo / 100}–$${hi / 100}`);
     }
     expect(problems, 'each bar = paid gifts of its UTC month').toEqual([]);
   });

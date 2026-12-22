@@ -14,8 +14,22 @@ export function base32Decode(input: string): Buffer {
   return Buffer.from(out);
 }
 
+/**
+ * Codes follow the SITE's clock, not this PC's: on 2026-12-18 the QA PC was 40 s slow, so valid codes were refused.
+ * Call syncSiteClock() once before computing codes; without it the local clock is used.
+ */
+let clockOffset = 0;
+export const siteNow = () => Date.now() + clockOffset;
+export async function syncSiteClock(baseUrl: string): Promise<number> {
+  const before = Date.now();
+  const date = (await fetch(baseUrl, { method: 'HEAD' }).catch(() => undefined))?.headers.get('date');
+  // The header has whole seconds: add half a second, and take the middle of the round trip.
+  if (date) clockOffset = Date.parse(date) + 500 - (before + Date.now()) / 2;
+  return Math.round(clockOffset / 1000);
+}
+
 /** RFC 6238 TOTP (SHA-1, 6 digits, 30 s), as authenticator apps compute it. */
-export function totp(secret: string, at = Date.now(), step = 30, digits = 6): string {
+export function totp(secret: string, at = siteNow(), step = 30, digits = 6): string {
   const counter = Math.floor(at / 1000 / step);
   const buf = Buffer.alloc(8);
   buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
@@ -27,10 +41,10 @@ export function totp(secret: string, at = Date.now(), step = 30, digits = 6): st
 }
 
 /** Seconds left in the current 30 s window. */
-export const totpSecondsLeft = (step = 30) => step - (Math.floor(Date.now() / 1000) % step);
+export const totpSecondsLeft = (step = 30) => step - (Math.floor(siteNow() / 1000) % step);
 
 /** A 6-digit code that is NOT valid for the window before, now or after (servers usually allow ±1 step). */
 export function wrongTotp(secret: string): string {
-  const valid = new Set([-1, 0, 1].map(d => totp(secret, Date.now() + d * 30_000)));
+  const valid = new Set([-1, 0, 1].map(d => totp(secret, siteNow() + d * 30_000)));
   for (let i = 0; ; i++) { const c = String((123456 + i * 7919) % 1_000_000).padStart(6, '0'); if (!valid.has(c)) return c; }
 }

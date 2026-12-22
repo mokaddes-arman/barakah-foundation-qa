@@ -107,11 +107,17 @@ test.describe('DP-05 Portal shell (signed in)', () => {
     await bell.click();
     const panel = page.getByText('See all in Support');
     await expect(panel).toBeVisible();
-    await page.waitForTimeout(500); // the unread count loads client-side; read the label once the panel is open
+    // The unread count loads client-side (2026-12-14: read after a fixed 500 ms the label had no count yet while it later
+    // showed "2 unread"). Wait until the page settles into one of the two states, then check that state.
+    const none = page.getByText('No new notifications');
+    await expect(async () => {
+      const l = (await bell.getAttribute('aria-label')) || '';
+      expect(/(\d+) unread/.test(l) || (await none.isVisible()), 'bell count or empty state rendered').toBe(true);
+    }).toPass({ timeout: 15_000 });
     const label = await bell.getAttribute('aria-label');
     const unread = /(\d+) unread/.exec(label || '')?.[1];
     if (unread) await expect(page.getByText(new RegExp(`${unread} new`)).first()).toBeVisible();
-    else await expect(page.getByText('No new notifications')).toBeVisible();
+    else await expect(none).toBeVisible();
     evidence(`bell: "${label}"`);
   });
 
@@ -299,8 +305,20 @@ test.describe('DP-08 / DP-09 / DP-10 Sponsorships, recurring, documents', () => 
 
   test(...tc('TC-DP-08-007', 'QA donor holds inactive sponsorship records: each card is labelled inactive and shows no story, update, SP-ID or location (O54/O55)'), async ({ page }) => {
     await open(page, '/portal/sponsorships');
-    const cards = await page.locator('main article, main li').filter({ hasText: /Sponsorship number SPS-[0-9A-F]{8}/ })
-      .evaluateAll(els => els.map(e => (e as HTMLElement).innerText.replace(/\s+/g, ' ')));
+    // Card = the largest element inside main whose text holds exactly one sponsorship number (the markup is not
+    // always article/li: the 2026-12-14 CI run found 0 cards with that selector while 20 cards were on the page).
+    const cards = await page.locator('main').evaluate(main => {
+      const re = /SPS-[0-9A-F]{8}/g;
+      const ids = (e: Element) => new Set((e as HTMLElement).innerText.match(re) || []);
+      const out: string[] = [];
+      const walk = (e: Element) => {
+        const n = ids(e).size;
+        if (n === 1) { out.push((e as HTMLElement).innerText.replace(/\s+/g, ' ')); return; }
+        if (n > 1) Array.from(e.children).forEach(walk);
+      };
+      walk(main);
+      return out;
+    });
     failIf(cards.length === 0, 'No sponsorship cards on the QA donor right now');
     const inactive = cards.filter(c => /\binactive\b/i.test(c));
     evidence(`${cards.length} sponsorship cards, ${inactive.length} inactive`);
@@ -424,8 +442,14 @@ const settle = (page: Page) => page.evaluate(() => Promise.all(document.getAnima
 const AUTH_PAGES = ['/portal/login', '/portal/register', '/portal/forgot-password'];
 const anonContext = (browser: Browser) => browser.newContext({ storageState: { cookies: [], origins: [] }, baseURL: env.BASE_URL });
 async function paidReceiptHref(page: Page): Promise<string | null> {
-  await open(page, '/portal/donations');
-  return page.locator('main tbody tr', { hasText: /Paid/ }).first().locator('a[href*="/portal/receipts/"]').first().getAttribute('href', { timeout: 5000 }).catch(() => null);
+  // The paid gift is not always on page 1 (11+ pending rows come first): walk the pages like paidRow does.
+  for (let n = 1; n <= 10; n++) {
+    await open(page, `/portal/donations?page=${n}`);
+    const href = await page.locator('main tbody tr', { hasText: /Paid/ }).first().locator('a[href*="/portal/receipts/"]').first().getAttribute('href', { timeout: 3000 }).catch(() => null);
+    if (href) return href;
+    if (!(await page.locator('main').getByRole('link', { name: 'Next' }).count())) break;
+  }
+  return null;
 }
 
 test.describe('DP-03 / DP-05 shell and session (signed in)', () => {
@@ -548,10 +572,10 @@ test.describe('DP-06 / DP-07 / DP-08 / DP-09 / DP-11 / DP-12 more read-only chec
     const si = heads.findIndex(h => /^status$/i.test(h));
     expect(si, `status column in ${heads.join('|')}`).toBeGreaterThanOrEqual(0);
     const rows = await page.locator('main tbody tr').evaluateAll(trs => trs.map(tr => ({ cells: [...tr.querySelectorAll('td')].map(td => (td as HTMLElement).innerText.trim()), href: tr.querySelector('a[href*="/portal/receipts/"]')?.getAttribute('href') || '' })));
-    const paid = rows.find(r => /^Paid$/i.test(r.cells[si] || '') && r.href);
     const pending = rows.find(r => /^Pending$/i.test(r.cells[si] || '') && r.href);
-    failIf(!paid, 'No paid gift on the QA donor');
-    await open(page, paid!.href.replace(/\/download$/, ''));
+    const paidHref = await paidReceiptHref(page); // the paid gift can be on a later page
+    failIf(!paidHref, 'No paid gift on the QA donor');
+    await open(page, paidHref!.replace(/\/download$/, ''));
     expect(await mainText(page), 'paid: a receipt number, separate from the payment status').toMatch(/RC-DN-\d+/);
     if (pending) {
       await open(page, pending.href.replace(/\/download$/, ''));

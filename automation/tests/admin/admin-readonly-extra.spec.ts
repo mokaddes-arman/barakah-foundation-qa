@@ -205,7 +205,7 @@ test.describe('AP admin read-only extras', () => {
   });
 
   test(...tc('TC-AP-05-004', 'every credit row checked against its gift: payment event present, gift not Pending, same credited amount'), async ({ page }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(900_000);
     const rows = await verifiedActivity(page);
     const ledger = new Map<string, LedgerRow>((await new DonationsPage(page).allRows()).map(r => [r.id, r]));
     const credits = rows.filter(r => r.type === 'Donation credit');
@@ -215,13 +215,26 @@ test.describe('AP admin read-only extras', () => {
     expect(rows.filter(r => pending.includes(r.ref)).map(r => `${r.type} ${r.ref}`), 'Pending/failed gifts listed in verified activity').toEqual([]);
     expect(rows.filter(r => !/^(Donation credit|Confirmed refund debit)$/.test(r.type)).map(r => r.type), 'unexpected row types').toEqual([]);
     const seen = new Set<string>();
+    const todo: typeof credits = [];
     for (const r of credits) {
       if (seen.has(r.ref)) { expect.soft(r.ref, 'gift credited twice').toBe(''); continue; }
-      seen.add(r.ref);
+      seen.add(r.ref); todo.push(r);
       expect.soft(ledger.get(r.ref)?.status ?? 'not in ledger', `${r.ref} ledger status`).not.toMatch(/Pending|Failed|not in ledger/i);
-      await page.goto(r.href); await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
-      await page.getByText('Payment events').first().waitFor({ timeout: 30_000 }).catch(() => undefined);
-      const t = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+    }
+    // One detail page per gift and the ledger keeps growing: three tabs share the list (one tab passed 5 minutes, 2026-12-16).
+    const text = new Map<string, string>(); const queue = [...todo];
+    await Promise.all([0, 1, 2].map(async () => {
+      const tab = await page.context().newPage();
+      for (let r = queue.shift(); r; r = queue.shift()) {
+        await tab.goto(r.href);
+        await tab.getByText('Payment events').first().waitFor({ timeout: 30_000 }).catch(() => undefined);
+        await tab.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => undefined);
+        text.set(r.ref, (await tab.locator('main').innerText()).replace(/\s+/g, ' '));
+      }
+      await tab.close();
+    }));
+    for (const r of todo) {
+      const t = text.get(r.ref) ?? '';
       expect.soft(t.slice(t.indexOf('Payment events')), `${r.ref}: payment event that credited the fund`).toMatch(/payment\.succeeded credited/);
       expect.soft(money(t.match(/Credited to fund (\$[\d,.]+)/)?.[1]), `${r.ref}: activity amount = credited to fund`).toBeCloseTo(r.amount, 2);
     }

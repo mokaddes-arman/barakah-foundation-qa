@@ -169,14 +169,14 @@ async function pollGone(request: APIRequestContext, sp: string, since: number, m
 /** Submits the new-profile form and waits for one more row. */
 /**
  * Fills (via `fill`) and submits the new-profile form until the org list shows a row with `fileName` (the consent file name is
- * unique per child and run, so a row is never mistaken for another and a retry never duplicates a slow success). Up to 3 tries,
- * 30/60 s apart; the site's own message is kept as evidence and named in the failure (run 49191559214: s5 never appeared and the
+ * unique per child and run, so a row is never mistaken for another and a retry never duplicates a slow success). Up to 5 tries,
+ * 30 s apart, or 4 min when the site says "Too many attempts" (about 5 quick submissions per org, 2026-12-17); the site's own message is kept as evidence and named in the failure (run 49191559214: s5 never appeared and the
  * old row-count check said only "Received 0").
  */
 async function submitChild(page: Page, c: OrgChildrenPage, fileName: string, fill: () => Promise<void>) {
   const listed = async () => (await page.locator('main table tbody tr', { hasText: fileName }).count()) > 0;
   let said = '';
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
     await c.open(); await settle(page);
     if (await listed()) return; // an earlier try did go through
     await fill();
@@ -188,9 +188,9 @@ async function submitChild(page: Page, c: OrgChildrenPage, fileName: string, fil
       { timeout: 45_000, intervals: [3000] }).toBe(true).then(() => true, () => false);
     if (ok) return;
     evidence(`submit try ${attempt} for ${fileName}: no row yet; site said: ${said || 'nothing visible'}`);
-    if (attempt < 3) await page.waitForTimeout(attempt * 30_000);
+    if (attempt < 5) await page.waitForTimeout(/too many/i.test(said) ? 240_000 : 30_000);
   }
-  throw new Error(`the new submission (${fileName}) never appeared in the org list after 3 tries; site said: ${said || 'nothing visible'}`);
+  throw new Error(`the new submission (${fileName}) never appeared in the org list after 5 tries; site said: ${said || 'nothing visible'}`);
 }
 /** A returned profile's card in the org portal (the reason text sits next to the form, not in it). */
 function returnedCard(page: Page, text: string): Locator {
@@ -228,6 +228,7 @@ async function auditFor(page: Page, uuid: string, n = 40): Promise<string[]> {
 
 test.describe('AP-06 / OP-05 Child submission lifecycle (weekly, QA TEST PROFILE children, all retired)', () => {
   test(...tc('TC-AP-06-011', `Org A submits 6 "QA TEST PROFILE ${MARK}" children (all 5 programs, fake private identity, PNG/GPS-JPEG photos)`), async ({ browser }) => {
+    test.setTimeout(40 * 60_000); // six submissions, with 4-min waits when the site throttles them
     const page = await orgPage(browser, 'A');
     const c = new OrgChildrenPage(page);
     const done = load().children;
@@ -308,8 +309,10 @@ test.describe('AP-06 / OP-05 Child submission lifecycle (weekly, QA TEST PROFILE
     const c = need('s1', 'href', 'sub');
     const page = await orgPage(browser, 'A');
     let stage = '';
-    // One retry: on 2026-12-08 a click on a not-yet-hydrated card sent nothing (stage stayed "Returned").
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    // Retries: a click on a not-yet-hydrated card sent nothing (2026-12-08), and the portal throttles after ~6 quick submissions
+    // ("Too many attempts. Please wait a few minutes…", 2026-12-16), so a throttled try waits 3 minutes.
+    test.setTimeout(15 * 60_000);
+    for (let attempt = 1; attempt <= 4; attempt++) {
       await new OrgChildrenPage(page).open(); await settle(page);
       const card = returnedCard(page, REASON);
       await expect(card).toBeVisible();
@@ -317,7 +320,9 @@ test.describe('AP-06 / OP-05 Child submission lifecycle (weekly, QA TEST PROFILE
       await card.locator('input[type="file"][name="consent"]').setInputFiles(pdf(`QA signed consent ${MARK}`, `lifecycle-${STAMP}-s1-signed.pdf`));
       await card.locator('input[type="file"][name="photo"]').setInputFiles({ name: `lifecycle-${STAMP}-s1b.png`, mimeType: 'image/png', buffer: png().buffer });
       await clickAndSave(page, card.getByRole('button', { name: /submit again for review/i }));
+      const throttled = await page.locator('main').getByText(/too many attempts/i).first().waitFor({ timeout: 4000 }).then(() => true, () => false);
       stage = await orgStage(page, c.sub!);
+      if (throttled) { evidence(`resubmit throttled (attempt ${attempt}): waiting 3 min`); await page.waitForTimeout(180_000); continue; }
       evidence(`org row after resubmit (attempt ${attempt}): "${stage}"`);
       if (!/Returned/.test(stage)) break;
     }

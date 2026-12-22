@@ -86,6 +86,8 @@ export class OrgForgotPasswordPage extends OrgAuthPage {
   readonly path = '/organization/forgot-password';
   readonly email: Locator;
   constructor(page: Page) { super(page); this.email = this.form.locator('input[name="email"]'); }
+  /** After a request the site replaces the form with the neutral message, so the whole main area is read then. */
+  async formText(): Promise<string> { return (await ((await this.form.count()) ? this.form : this.page.locator('main')).innerText()).replace(/\s+/g, ' '); }
 }
 
 export class OrgResetPasswordPage extends OrgAuthPage {

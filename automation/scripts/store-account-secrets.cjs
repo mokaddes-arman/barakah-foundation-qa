@@ -1,44 +1,43 @@
 #!/usr/bin/env node
 /**
- * Saves the credentials of QA accounts a run CREATED (automation/new-qa-accounts/*.json, written by recordNewAccount()) as
- * repository secrets QA_<TAG>_EMAIL / QA_<TAG>_PASSWORD (owner request 2026-12-14). The suite reads a stored secret before
- * deriving the value (src/config/accounts.ts), so the stored copy is the one every later run uses.
+ * Saves the credentials of QA accounts a run CREATED (automation/new-qa-accounts/*.json, written by recordNewAccount()) into the
+ * local .env as QA_<TAG>_EMAIL / QA_<TAG>_PASSWORD lines (owner decision 2026-12-15: new accounts are kept in .env ONLY, no
+ * longer as GitHub repository secrets). The suite reads a stored value before deriving one (src/config/accounts.ts).
  *
  *   node scripts/store-account-secrets.cjs [dir]
  *
- * Needs GH_TOKEN = a token that may write this repository's Actions secrets (repository secret QA_SECRETS_TOKEN: a fine-grained
- * personal access token for this one repository with "Secrets: Read and write"). GITHUB_TOKEN cannot write secrets. Without a
- * token nothing is stored and the files stay, so the workflow uploads them as a short-lived private artifact instead.
- * On success the files are deleted. Values are masked in the log (::add-mask::) and never printed.
+ * .env is QA_ENV_FILE or <repo>/.env and uses `KEY:value` lines. A key that already exists is replaced, the rest is untouched.
+ * On success the account files are deleted. Values are never printed. In GitHub Actions the .env is a temporary file that is
+ * removed at the end of the job, so there the files stay and the workflow uploads them as a short-lived private artifact.
  */
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
 
 const dir = process.argv[2] || path.resolve(__dirname, '..', 'new-qa-accounts');
-const repo = process.env.GITHUB_REPOSITORY;
+const envFile = process.env.QA_ENV_FILE || path.resolve(__dirname, '..', '..', '.env');
 const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.json')) : [];
 if (!files.length) { console.log('No new QA accounts in this run.'); process.exit(0); }
 
 const accounts = files.map(f => ({ file: f, ...JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) }));
-for (const a of accounts) for (const v of Object.values(a.secrets || {})) if (process.env.GITHUB_ACTIONS) console.log(`::add-mask::${v}`);
-if (!process.env.GH_TOKEN) {
-  console.log(`::warning::${accounts.length} new QA account(s) created (${accounts.map(a => a.tag).join(', ')}), but QA_SECRETS_TOKEN is not set, so they were NOT saved as repository secrets. Their credentials are kept in the private qa-new-accounts artifact (7 days). Add the token to save them automatically (automation/README.md).`);
+if (process.env.GITHUB_ACTIONS) {
+  console.log(`::notice::${accounts.length} new QA account(s) created (${accounts.map(a => a.tag).join(', ')}); the credentials are in the uploaded artifact. Copy them into your local .env.`);
   process.exit(0);
 }
-if (!repo) { console.error('GITHUB_REPOSITORY is not set'); process.exit(1); }
+if (!fs.existsSync(envFile)) { console.error(`.env not found at ${envFile}; accounts left in ${dir}`); process.exit(1); }
 
-let failed = 0;
+const raw = fs.readFileSync(envFile, 'utf8');
+const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+const lines = raw.split(/\r?\n/);
+if (lines[lines.length - 1] === '') lines.pop();
+let saved = 0;
 for (const a of accounts) {
-  let ok = true;
   for (const [name, value] of Object.entries(a.secrets || {})) {
-    // The value goes in on stdin, never on the command line.
-    const r = spawnSync('gh', ['secret', 'set', name, '--repo', repo], { input: String(value), encoding: 'utf8', env: process.env });
-    if (r.status !== 0) { ok = false; console.log(`::error::Could not save repository secret ${name}: ${(r.stderr || '').split('\n')[0]}`); }
+    const i = lines.findIndex(l => l.startsWith(`${name}:`) || l.startsWith(`${name}=`));
+    const line = `${name}:${value}`;
+    if (i >= 0) lines[i] = line; else lines.push(line);
   }
-  if (ok) {
-    for (const ext of ['.json', '.md']) fs.rmSync(path.join(dir, a.file.replace(/\.json$/, ext)), { force: true });
-    console.log(`Saved ${a.tag} (${a.kind}, ${a.purpose}) as repository secrets ${Object.keys(a.secrets).join(', ')}`);
-  } else failed++;
+  saved++;
 }
-process.exit(failed ? 1 : 0);
+fs.writeFileSync(envFile, lines.join(eol) + eol);
+for (const a of accounts) for (const ext of ['.json', '.md']) fs.rmSync(path.join(dir, a.file.replace(/\.json$/, ext)), { force: true });
+console.log(`Saved ${saved} new QA account(s) in ${path.basename(envFile)}: ${accounts.map(a => `${a.tag} (${a.kind}, ${a.purpose})`).join('; ')}`);

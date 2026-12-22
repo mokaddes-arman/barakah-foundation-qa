@@ -117,7 +117,7 @@ if (R.setupErrors && R.setupErrors.length) $('setup').innerHTML = '<div class="n
 
 const kpi = (v, l, cls) => '<div class="card kpi"><div class="v ' + (cls||'') + '">' + v + '</div><div class="l">' + l + '</div></div>';
 const cov = D.coverage, autoN = cov.filter(c => c.automated).length;
-$('kpis').innerHTML = kpi(T.total,'Tests run') + kpi(T.passed,'Passed','Passed') + kpi(T.failed,'Failed','Failed') + kpi(T.flaky,'Flaky','Flaky')
+$('kpis').innerHTML = (T.manual === undefined ? kpi(T.total,'Tests run') : kpi(T.total,'Documented cases') + kpi(T.total - T.manual,'Automated') + kpi(T.total - T.manual - (T.yearly||0),'Run (with a result)') + (T.yearly ? kpi(T.yearly,'Yearly (Dec 31)') : '') + kpi(T.manual,'Manual-only')) + kpi(T.passed,'Passed','Passed') + kpi(T.failed,'Failed','Failed') + kpi(T.flaky,'Flaky','Flaky')
   + kpi(T.skipped + T.notRun,'Skipped','Skipped') + kpi(T.passRate + '%','Pass rate') + kpi(D.bugs.length,'Bugs raised','Failed')
   + kpi(Math.round(autoN/Math.max(1,cov.length)*100) + '%','Automated of ' + cov.length + ' documented');
 
