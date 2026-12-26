@@ -30,6 +30,7 @@ export async function orgSignsIn(browser: Browser, a: QaAccount): Promise<boolea
     await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
     await login.signIn(a.email, a.password);
     const ok = await page.waitForURL(u => !u.pathname.startsWith('/organization/login'), { timeout: 20_000 }).then(() => true, () => false);
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined); // a pending org is redirected on to /pending
     // A registered but not yet approved org lands on /pending: it must be approved before its state is useful.
     if (ok && new URL(page.url()).pathname === '/organization') {
       fs.mkdirSync(path.dirname(a.state), { recursive: true });
@@ -69,14 +70,19 @@ async function approveOrg(browser: Browser, a: QaAccount) {
     const row = admin.locator('main tr', { hasText: a.legalName! }).first();
     await expect(row, `registered org ${a.tag} is listed`).toBeVisible({ timeout: 20_000 });
     if ((await row.innerText()).includes('Approved')) return;
-    await row.locator('a[href^="/admin/recipients/"]').first().click();
-    await admin.waitForLoadState('networkidle');
-    const form = admin.locator('form', { has: admin.getByRole('button', { name: 'Change status' }) });
-    await form.locator('select').selectOption({ label: 'Approved' });
-    await form.locator('textarea, input[type=text]').first().fill(`QA: approve ${a.tag} (automatic test account: ${a.purpose || 'QA data state'})`);
+    // goto the detail URL (a click sometimes left the list page open) and confirm on the LIST row: "Approved" is also an option
+    // of the status dropdown, so finding the word on the detail page proved nothing (false pass on 2026-12-26).
+    await admin.goto((await row.locator('a[href^="/admin/recipients/"]').first().getAttribute('href'))!);
+    await admin.waitForLoadState('networkidle').catch(() => undefined);
+    const form = admin.locator('main form', { has: admin.getByRole('button', { name: 'Change status' }) });
+    await form.locator('select[name=toStatus]').selectOption({ label: 'Approved' });
+    await form.locator('textarea[name=reason]').fill(`QA: approve ${a.tag} (automatic test account: ${a.purpose || 'QA data state'})`);
     await form.getByRole('button', { name: 'Change status' }).click();
-    await admin.waitForLoadState('networkidle');
-    await expect(admin.locator('main')).toContainText(/Approved/, { timeout: 20_000 });
+    await admin.waitForLoadState('networkidle').catch(() => undefined);
+    await expect(async () => {
+      await admin.goto('/admin/recipients');
+      expect(await admin.locator('main tr', { hasText: a.legalName! }).first().innerText()).toMatch(/\bApproved\b/);
+    }).toPass({ timeout: 30_000 });
   } finally { await ctx.close(); }
 }
 

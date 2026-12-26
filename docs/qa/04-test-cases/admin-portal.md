@@ -446,6 +446,25 @@ Added after a coverage review of all four portals plus a read-only re-check of t
 | TC-AP-21-007 | AP-14 | Drag reorder on touch | Staging, tablet | 1. Reorder Site Content menu by touch | Works by touch, or the keyboard/button alternative (TC-AP-20-019) is usable on touch. Automated as a proxy: Chromium touch events with hasTouch (real tablet stays manual). The drag persists (touch-action: none) | P3 | Responsive | Staging |
 | TC-AP-21-008 | All | Real-device smoke | iPad Safari, Android Chrome tablet, iPhone Safari | 1. Sign in, view Overview, Recipient detail, Submission detail, Distributions; sign out | All pages usable; no layout breaks; sign-in/out works | P2 | Responsive | Any |
 
+## Audit-report additions (2026-12-26)
+Added from the external *Website Audit and Production-Readiness Report* (2026-12-25), defects D01-D06 and sections 4-8. IDs continue each module's numbering. Read-only cases are automated in `automation/tests/audit/` and run by `.github/workflows/qa-audit-gaps.yml` on every push to main. **Stripe is live (production) since 2026-12-26**, so every case that needs a payment is manual only: see [../09-stripe-manual-tests.md](../09-stripe-manual-tests.md).
+
+### AP-04 Donations Ledger
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-AP-04-019 | AP-04 | Dispute (chargeback) handling | Stripe live: manual only. A disputed live test gift (Stripe Dashboard) | 1. Open a dispute on a paid QA gift in Stripe (or wait for a real one)<br>2. Check the ledger, fund balance, receipt and audit<br>3. Close the dispute (won / lost) | The gift shows "Disputed"; the fund is held or debited per policy; a lost dispute reverses the gift and voids the receipt; every step is audited. If the site has no dispute handling, record it as a gap (audit section 4). | P1 | Integration | Staging |
+| TC-AP-04-020 | AP-04 | Stripe payout reconciles to ledger and bank | Stripe live: manual only. Finance and the bank statement | 1. Pick one Stripe payout<br>2. Sum its balance transactions (gross − fees − refunds)<br>3. Compare with the ledger for the same gifts and with the bank deposit | Payout amount = ledger net for those gifts = bank deposit. Differences are listed as reconciliation exceptions (audit section 4). | P1 | Integration | Staging |
+
+### AP-05 Fund Accounting & Distributions
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-AP-05-025 | AP-05 | Distribution needs a second approver | Two finance users; QA org only (manual: writes a distribution) | 1. As finance user A record a distribution<br>2. Try to approve or release it as A<br>3. Approve it as user B | A cannot approve their own distribution; it stays "awaiting approval" until B approves; both steps are audited (maker/checker, audit section 5). If distributions take effect at once with no approval step, record it as a gap. | P1 | Security | Staging |
+
+### AP-08 Recipient Organizations
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-AP-08-033 | AP-08 | Approval needs a recorded sanctions screening | A pending QA org (manual: changes an org status) | 1. Open a pending QA org with no sanctions screening recorded<br>2. Try to approve it<br>3. Record the screening and approve | Approval is refused until the sanctions screening (date, result, by whom) is recorded; the record is audited (OFAC, audit section 6). If approval is allowed without it, record it as a gap. | P1 | Security | Staging |
+
 ---
 
 ## Summary
@@ -454,11 +473,11 @@ Added after a coverage review of all four portals plus a read-only re-check of t
 | AP-01 Authentication & security | 19 | 11 | 6 | 2 |
 | AP-02 Overview dashboard | 11 | 2 | 6 | 3 |
 | AP-03 Donors | 11 | 4 | 6 | 1 |
-| AP-04 Donations Ledger | 18 | 10 | 5 | 3 |
-| AP-05 Fund Accounting & Distributions | 24 | 13 | 8 | 3 |
+| AP-04 Donations Ledger | 20 | 12 | 5 | 3 |
+| AP-05 Fund Accounting & Distributions | 25 | 14 | 8 | 3 |
 | AP-06 Beneficiaries | 23 | 11 | 8 | 4 |
 | AP-07 Sponsorships | 9 | 3 | 4 | 2 |
-| AP-08 Recipient Organizations | 32 | 15 | 11 | 6 |
+| AP-08 Recipient Organizations | 33 | 16 | 11 | 6 |
 | AP-09 Contact | 6 | 2 | 3 | 1 |
 | AP-10 Support Inbox | 7 | 4 | 1 | 2 |
 | AP-11 Reporting | 4 | 0 | 2 | 2 |
@@ -472,4 +491,4 @@ Added after a coverage review of all four portals plus a read-only re-check of t
 | TC-AP-19 API & platform | 10 | 3 | 4 | 3 |
 | TC-AP-20 Accessibility (WCAG 2.2 AA) | 21 | 0 | 13 | 8 |
 | TC-AP-21 Responsive | 8 | 0 | 4 | 4 |
-| **Total** | **305** | **127** | **115** | **63** |
+| **Total** | **309** | **131** | **115** | **63** |

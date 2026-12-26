@@ -4,11 +4,10 @@ name: QA year-end run
 # Seed on Dec 1 ($500 sandbox gift by the "+ye<year>" QA donor alias), check on Dec 31 at 20:00 ET (= Jan 1 01:00 UTC,
 # inside the 19:00–23:59 ET window even if GitHub delays the schedule by a few hours) with the second $500, then both
 # are refunded; Jan 2 is a safety net that refunds anything left. The phase is picked from the date at run time.
+# SCHEDULE OFF since 2026-12-26: Stripe is live (production), so these $500 payments would be real. The spec is also ignored
+# unless QA_STRIPE=1 (automation/ci/stripe-live.json). TC-DP-13-013 is manual now (docs/qa/09-stripe-manual-tests.md).
+# Old schedule: seed '0 15 1 12 *' (Dec 1), check '0 1 1 1 *' (Jan 1 01:00 UTC), cleanup '0 15 2 1 *' (Jan 2).
 on:
-  schedule:
-    - cron: '0 15 1 12 *' # seed: Dec 1, 15:00 UTC (10:00 ET)
-    - cron: '0 1 1 1 *'   # check: Jan 1, 01:00 UTC (Dec 31, 20:00 ET)
-    - cron: '0 15 2 1 *'  # cleanup: Jan 2, 15:00 UTC
   workflow_dispatch:
     inputs:
       phase:

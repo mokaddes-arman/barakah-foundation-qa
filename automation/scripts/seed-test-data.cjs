@@ -120,14 +120,17 @@ const ROLES = [
   if ((await rowB.innerText()).includes('Approved')) {
     log('QA Org B already approved');
   } else {
-    await rowB.locator('a[href^="/admin/recipients/"]').first().click();
-    await admin.waitForLoadState('networkidle');
-    const form = admin.locator('form', { has: admin.getByRole('button', { name: 'Change status' }) });
-    await form.locator('select').selectOption({ label: 'Approved' });
-    await form.locator('textarea, input[type=text]').first().fill('QA: approve QA Org B for automated isolation tests');
+    // Open the detail URL and confirm on the list row: "Approved" is also a dropdown option, so the detail text proved nothing (2026-12-26).
+    await admin.goto(B + await rowB.locator('a[href^="/admin/recipients/"]').first().getAttribute('href'), { waitUntil: 'networkidle' });
+    const form = admin.locator('main form', { has: admin.getByRole('button', { name: 'Change status' }) });
+    await form.locator('select[name=toStatus]').selectOption({ label: 'Approved' });
+    await form.locator('textarea[name=reason]').fill('QA: approve QA Org B for automated isolation tests');
     await form.getByRole('button', { name: 'Change status' }).click();
-    await admin.waitForLoadState('networkidle'); await admin.waitForTimeout(1500);
-    log('QA Org B approval:', (await admin.locator('main').innerText()).match(/Due-diligence status\s+\w[\w ]*/)?.[0]);
+    await admin.waitForLoadState('networkidle'); await admin.waitForTimeout(2500);
+    await admin.goto(B + '/admin/recipients', { waitUntil: 'networkidle' });
+    const after = await admin.locator('main tr', { hasText: orgB.legal }).first().innerText();
+    if (!/\bApproved\b/.test(after)) throw new Error('QA Org B is not Approved after the status change');
+    log('QA Org B approved');
   }
 
   // ---------- 3. Labelled QA child for QA org A (kept public by owner decision) ----------
@@ -142,7 +145,8 @@ const ROLES = [
     return out;
   };
   let subs = await listQaSubs();
-  if (!subs.length) {
+  // Two submissions: the oldest becomes the public labelled QA child, the other stays pending for return/resubmit tests.
+  for (let n = subs.length; n < 2; n++) {
     const consentPdf = path.join(__dirname, '..', '.auth', 'qa-test-consent.pdf');
     fs.mkdirSync(path.dirname(consentPdf), { recursive: true });
     fs.writeFileSync(consentPdf, minimalPdf('QA TEST CONSENT DOCUMENT - not a real child - automated testing only'));
@@ -160,8 +164,10 @@ const ROLES = [
     await p.selectOption('[name=program]', { label: 'Education' });
     await p.fill('[name=story]', 'QA TEST PROFILE. This is not a real child. It exists only so Barakah Foundation can run automated quality checks of the website. Please do not sponsor.');
     await p.setInputFiles('[name=consent]', consentPdf);
+    const subsBefore = new Set(((await p.locator('main').innerText()).match(/SUB-[0-9A-F]{8}/g) || []));
     await p.getByRole('button', { name: /submit for review/i }).click();
-    await p.getByText(/SUB-[0-9A-F]{8}/).first().waitFor({ timeout: 60000 }); // wait until the upload + submit finished
+    // wait until a NEW submission number shows (the upload + submit finished); an earlier one may already be listed
+    await p.waitForFunction(before => ((document.querySelector('main')?.innerText || '').match(/SUB-[0-9A-F]{8}/g) || []).some(x => !before.includes(x)), [...subsBefore], { timeout: 60000 });
     await ctx.close();
     subs = await listQaSubs();
   }

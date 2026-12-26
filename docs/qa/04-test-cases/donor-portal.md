@@ -327,6 +327,20 @@ Added after a coverage review of all four portals plus read-only probes of the `
 | TC-DP-16-008 | All | Real-device smoke | iOS Safari, Android Chrome | 1. Register/login, Overview, Donations, Sponsorships, Support ticket, Account, sign out | All usable; no layout breaks | P2 | Responsive | Staging |
 | TC-DP-16-009 | DP-11 | Orientation change keeps drafts | Phone | 1. Type a support message, rotate twice | Typed text kept; layout reflows | P3 | Responsive | Staging |
 
+## Audit-report additions (2026-12-26)
+Added from the external *Website Audit and Production-Readiness Report* (2026-12-25), defects D01-D06 and sections 4-8. IDs continue each module's numbering. Read-only cases are automated in `automation/tests/audit/` and run by `.github/workflows/qa-audit-gaps.yml` on every push to main. **Stripe is live (production) since 2026-12-26**, so every case that needs a payment is manual only: see [../09-stripe-manual-tests.md](../09-stripe-manual-tests.md).
+
+### DP-07 Donations
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-DP-07-016 | DP-07.2 | Receipt states goods/services and has a unique ID | QA donor with a paid gift | 1. Open the receipt of a paid gift (`/portal/receipts/<id>`) | The receipt shows the foundation's name, date, gross amount, fund, a unique receipt ID (RC-…) and a goods-or-services statement ("No goods or services were provided in exchange for this contribution", IRS substantiation; audit section 6). | P1 | Functional | Any |
+| TC-DP-07-017 | DP-07.2 | Written acknowledgment for gifts of $250 or more | Stripe live: manual only. An authorized $250 test gift | 1. Pay $250 One-Time<br>2. Open its receipt and the receipt email<br>3. Refund it | The receipt is a contemporaneous written acknowledgment: amount, date, goods/services statement (none, or description and good-faith value). Refund marks the receipt void (audit section 6). | P1 | Functional | Staging |
+
+### DP-13 Cross-portal integration
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-DP-13-015 | DP-13 | Guest gifts link to an account only after email verification | Stripe live: manual only | 1. Give $1 as a guest with a new address<br>2. Register a donor account with the same address but do not verify it<br>3. Verify the email | Before verification the portal shows none of the guest gifts; after verification they appear. An unverified or different address never sees them (audit section 5). | P1 | Security | Staging |
+
 ---
 
 ## Summary
@@ -339,14 +353,14 @@ Added after a coverage review of all four portals plus read-only probes of the `
 | DP-04 Password recovery | 11 | 5 | 4 | 2 |
 | DP-05 Portal shell | 11 | 1 | 4 | 6 |
 | DP-06 Overview | 8 | 3 | 5 | 0 |
-| DP-07 Donations | 15 | 9 | 4 | 2 |
+| DP-07 Donations | 17 | 11 | 4 | 2 |
 | DP-08 Sponsorships | 9 | 6 | 0 | 3 |
 | DP-09 Recurring gifts | 12 | 5 | 4 | 3 |
 | DP-10 Documents | 8 | 3 | 4 | 1 |
 | DP-11 Support | 9 | 5 | 3 | 1 |
 | DP-12 Account | 10 | 1 | 4 | 5 |
-| DP-13 Cross-portal integration | 14 | 5 | 8 | 1 |
+| DP-13 Cross-portal integration | 15 | 6 | 8 | 1 |
 | TC-DP-14 API & session security | 17 | 10 | 6 | 1 |
 | TC-DP-15 Accessibility (WCAG 2.2 AA) | 19 | 0 | 11 | 8 |
 | TC-DP-16 Responsive | 9 | 0 | 7 | 2 |
-| **Total** | **212** | **76** | **89** | **47** |
+| **Total** | **215** | **79** | **89** | **47** |

@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect, tc, LOGGED_OUT } from '../../src/fixtures/test';
 import { env } from '../../src/config/env';
 import { ADMIN_STATE, ORG_B_STATE } from '../../src/config/paths';
-import { DISTRIBUTION_AMOUNT, DISTRIBUTION_ORG } from '../../src/data/float';
+import { DISTRIBUTION_AMOUNT, DISTRIBUTION_ORG, ORG_A_REF } from '../../src/data/float';
 import { AdminPage, AuditTrailPage, DistributionsPage, RecipientsPage, adminSession, fundBalances, money } from '../../src/pages/admin/AdminPages';
 import { OrgFundsPage } from '../../src/pages/org/OrgPages';
 import { orgPage } from '../../src/support/sessions';
@@ -17,7 +17,7 @@ import { failIf } from '../../src/utils/blocked';
 /**
  * WEEKLY fund distributions (owner decision 2026-12-07: "weekly $0.01 + QA float").
  * Safety rules:
- *  - ONE real distribution per run: $0.01 from Education to QA Test Organization (RO-3E03AEEA) only. Distributions
+ *  - ONE real distribution per run: $0.01 from Education to QA Test Organization (ORG_A_REF) only. Distributions
  *    cannot be deleted, so it stays in the list for good. It is paid from the QA float (src/data/float.ts) that global
  *    teardown keeps unrefunded. The real partner RO-480641A1 is never selected.
  *  - Every other case is a probe the server should REFUSE: the request is captured from the form (aborted, never sent)
@@ -122,7 +122,7 @@ test.describe('AP-05 / OP-07 Fund distributions (weekly, $0.01 to QA Org A)', ()
     expect(entry, 'audited with the acting admin').toMatch(/Super Admin .*Distribution issued to a recipient organization .*distribution [0-9a-f-]{36}/);
     expect(entry, 'no banking details').not.toMatch(/account|IBAN|routing|swift/i);
     // Expected: the entry names the organization, fund and amount (or the DS-… reference). Observed: internal UUID only.
-    expect.soft(entry, 'org, fund and amount in the audit entry').toMatch(new RegExp(`(RO-3E03AEEA|QA Test Organization).*(Education).*\\$${DISTRIBUTION_AMOUNT}|${state.ds}`));
+    expect.soft(entry, 'org, fund and amount in the audit entry').toMatch(new RegExp(`(${ORG_A_REF}|QA Test Organization).*(Education).*\\$${DISTRIBUTION_AMOUNT}|${state.ds}`));
     await a.ctx.close();
   });
 

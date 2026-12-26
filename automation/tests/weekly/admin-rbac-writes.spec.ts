@@ -230,7 +230,7 @@ test.describe('AP-18 Server-side RBAC on write actions (weekly, captured request
   test(...tc('TC-AP-18-023', 'QA child SP-36F302C6: private guardian info set to a marker (teardown restores "QA Guardian…" values too)'), async ({ browser }) => {
     const a = await admin(browser);
     await open(a.page, '/admin/beneficiaries');
-    const href = (await a.page.locator('main tr', { hasText: 'SP-36F302C6' }).first().locator('a[href^="/admin/beneficiaries/"]').first().getAttribute('href'))!;
+    const href = (await a.page.locator('main tr', { hasText: env.opt('QA_CHILD_SP_ID') || 'SP-57D17533' }).first().locator('a[href^="/admin/beneficiaries/"]').first().getAttribute('href'))!;
     const edit = async () => { await a.page.goto(`${href}?edit=1`); await a.page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined); };
     const field = 'main [name="privateGuardianInfo"]';
     await edit();

@@ -16,6 +16,8 @@ const ROOT = path.join(__dirname, '..');
 const data = JSON.parse(fs.readFileSync(file, 'utf8'));
 const slow = new Set(Object.keys(JSON.parse(fs.readFileSync(path.join(ROOT, 'slow-cases.json'), 'utf8')).cases));
 const sev = new Map(data.bugs.map(b => [b.tcId, b.severity]));
+// Stripe is live since 2026-12-26: failed cases of these specs are never re-run by automation (manual: docs/qa/09-stripe-manual-tests.md).
+const stripe = JSON.parse(fs.readFileSync(path.join(ROOT, 'ci', 'stripe-live.json'), 'utf8'));
 
 // Record-creating spec files -> the portal job that runs them (same groups as scripts/finish-local-run.cjs).
 const WRITE_PORTAL = {
@@ -37,7 +39,7 @@ for (const r of data.results.filter(x => x.status === 'Failed').sort((a, b) => a
   else if (r.project === 'org-write') { kind = 'write'; portal = spec.startsWith('org-write/') ? 'org' : WRITE_PORTAL[spec]; }
   else { kind = 'read'; portal = READ_PORTAL[r.project]; }
   if (!portal) { console.error(`No portal job for ${r.tcId} (project ${r.project}, ${spec})`); process.exit(1); }
-  const skip = kind === 'lockout' ? 'lockout check (locks QA accounts ~15 min)' : slow.has(grepId) ? 'slow case (over 30 s)' : null;
+  const skip = kind === 'lockout' ? 'lockout check (locks QA accounts ~15 min)' : stripe.specs.includes(spec) ? stripe.skip : slow.has(grepId) ? 'slow case (over 30 s)' : null;
   cases.push({ id: r.tcId, grepId, portal, kind, project: r.project, file: spec, priority: r.priority, severity: sev.get(r.tcId) || '', skip });
 }
 const out = path.join(ROOT, 'ci'); fs.mkdirSync(out, { recursive: true });

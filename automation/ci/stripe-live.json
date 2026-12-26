@@ -1,0 +1,15 @@
+{
+ "note": "Stripe is LIVE (production) since 2026-12-26 (owner). These record-creating specs pay, open Checkout sessions or call Stripe, so automation leaves them out unless QA_STRIPE=1 is set on a sandbox: playwright.config.ts (testIgnore), scripts/build-last-failures.cjs (skip), src/pages/public/StripeCheckout.ts (openCheckout refuses). Single cases elsewhere that open Checkout are listed in \"cases\". All of them run only in the Payment workflow (qa-payment.yml). Test them by hand: docs/qa/09-stripe-manual-tests.md.",
+ "since": "2026-12-26",
+ "specs": [
+  "weekly/payments",
+  "weekly/donor-payments",
+  "weekly/donate-checkout",
+  "weekly/stripe-sandbox",
+  "yearly/year-end"
+ ],
+ "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)",
+ "cases": [
+  "TC-BS-11-005"
+ ]
+}

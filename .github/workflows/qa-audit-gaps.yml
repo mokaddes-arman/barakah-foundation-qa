@@ -1,0 +1,109 @@
+name: QA audit gaps
+
+# The read-only cases added from the external Website Audit and Production-Readiness Report (2026-12-25), owner request 2026-12-26:
+# a SEPARATE workflow that runs only when something is pushed to main (no schedule, no manual start). Project `audit`
+# (automation/tests/audit, QA_AUDIT=1). The portal regression (main-push.yml) lists these cases as "Skipped on purpose" (rule audit).
+# Stripe is live (production) since 2026-12-26: nothing here pays or opens Checkout. Payment cases: docs/qa/09-stripe-manual-tests.md.
+# Results only (no screenshots, no traces); the bugs-only report is mailed to BUG_REPORT_TO with the subject prefix "[Audit gaps]".
+on:
+  push:
+    branches: [main]
+
+# A newer push waits for the running one; it does not cancel it.
+concurrency:
+  group: qa-audit-gaps
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: automation
+    env:
+      CI: 'true'
+      QA_AUDIT: '1'
+      QA_NO_SHOTS: '1'
+      QA_ACCOUNT_RUN: ${{ github.run_id }}${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the test-case catalog
+        working-directory: .
+        run: node automation/scripts/check-catalog.cjs
+
+      # Same as qa-batch.yml: every repository secret mirrors a key of the local .env (KEY:value). Deleted at the end.
+      - name: Write .env from repository secrets
+        working-directory: .
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          node -e '
+            const s = JSON.parse(process.env.SECRETS_JSON);
+            const lines = Object.entries(s).filter(([k]) => !/^(github_token|ACTIONS_)/i.test(k)).map(([k, v]) => `${k}:${v}`);
+            require("fs").writeFileSync(".env", lines.join("\n") + "\n", { mode: 0o600 });
+            console.log(`Wrote ${lines.length} keys to .env`);
+          '
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: automation/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install browser (Chromium)
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the audit-gap cases
+        run: npx playwright test --project=audit
+
+      - name: Find the report
+        if: always()
+        id: report
+        run: |
+          d=$(ls -d reports/run-* 2>/dev/null | tail -1)
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+          if [ -n "$d" ] && [ -f "$d/bug-report.md" ]; then
+            { echo "## QA audit gaps"; echo; head -c 900000 "$d/bug-report.md"; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the report (results only)
+        if: always() && steps.report.outputs.dir != ''
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: audit-gaps-report-${{ github.run_number }}
+          path: |
+            automation/${{ steps.report.outputs.dir }}/results.json
+            automation/${{ steps.report.outputs.dir }}/bug-report.*
+            automation/${{ steps.report.outputs.dir }}/test-report.xlsx
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Email the report (bugs only)
+        if: always() && steps.report.outputs.dir != ''
+        continue-on-error: true
+        env:
+          SUBJECT_PREFIX: '[Audit gaps] '
+          BUG_REPORT_TO: ${{ vars.BUG_REPORT_TO || 'liton@globalsoftel.com' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_SECURE: ${{ secrets.SMTP_SECURE }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+        run: node scripts/send-bug-report.cjs "${{ steps.report.outputs.dir }}"
+
+      - name: Remove .env and sessions
+        if: always()
+        working-directory: .
+        run: rm -f .env && rm -rf automation/.auth

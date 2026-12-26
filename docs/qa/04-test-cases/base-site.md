@@ -319,17 +319,52 @@ Added after a coverage review of all four portals plus a read-only re-check of p
 | TC-BS-12-006 | All | JavaScript budget | — | 1. Sum gzipped JS on `/` | ≤ 300 KB gzipped first load; no unused large libraries | P3 | Performance | Any |
 | TC-BS-12-007 | BS-05/07 | Load test at campaign peak | Staging, Stripe test mode, mocked LLM | 1. Ramp to 50 req/s on `/donate` page + donate action and 5 req/s on `/api/chat` for 10 min | p95 < 1.5 s, error rate < 1 %, no lost webhooks, no duplicate ledger rows | P2 | Performance | Staging |
 
+## Audit-report additions (2026-12-26)
+Added from the external *Website Audit and Production-Readiness Report* (2026-12-25), defects D01-D06 and sections 4-8. IDs continue each module's numbering. Read-only cases are automated in `automation/tests/audit/` and run by `.github/workflows/qa-audit-gaps.yml` on every push to main. **Stripe is live (production) since 2026-12-26**, so every case that needs a payment is manual only: see [../09-stripe-manual-tests.md](../09-stripe-manual-tests.md).
+
+### BS-01 Cross-cutting copy
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-BS-01-022 | BS-01 | No doubled words on public pages | None | 1. Open `/`, `/about`, `/zakat`, `/sponsor-a-child`, `/transparency`, `/financial-reports`, `/contact`, `/donate`<br>2. Read the visible text of `<main>` | No word is repeated by mistake ("the the", "to to", "and and"). Audit report section 3 (copy review). | P3 | UI | Any |
+
+### BS-02 Home page
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-BS-02-011 | BS-02 | Home copy: "generosity has helped" | None | 1. Open `/`<br>2. Read the Transparency value card | Reads "the impact their generosity **has** helped create", not "generosity have helped" (audit D-copy). | P3 | UI | Any |
+| TC-BS-02-012 | BS-02.2 | Impact counters with reduced motion | Browser set to prefers-reduced-motion: reduce | 1. Open `/`<br>2. Scroll the impact counters into view<br>3. Read them at once (no waiting) | The final values show immediately with no count-up from 0 (WCAG 2.3.3, audit D03). Observed 2026-12-26: the counters still start at 0 and animate. | P2 | Accessibility | Any |
+| TC-BS-02-013 | BS-02.2 | Impact claims are dated | None | 1. Open `/`<br>2. Read the text next to the impact counters (100% Zakat, countries served, funds tracked) | Each figure states its basis or period: a date ("as of" month/year) or a link to the evidence. Unsupported impact claims are not shown (audit D03). | P2 | Functional | Any |
+
+### BS-03 Informational pages
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-BS-03-024 | BS-03.3 | Sponsor copy: "monthly, quarterly or annual" | None | 1. Open `/sponsor-a-child`<br>2. Read the paragraph about choosing a child | Reads "monthly, **quarterly** or annual support", not "monthly, quarter or annual" (audit D-copy). | P3 | UI | Any |
+| TC-BS-03-025 | BS-03.1 | About names the accountable leadership | None | 1. Open `/about` | The page names the governing leadership (board / officers) and the legal name and registered state of the organization (audit D05). Counsel confirms the exact disclosure. | P1 | Functional | Any |
+| TC-BS-03-026 | BS-03.5 | Financial Reports has a dated status and schedule | None | 1. Open `/financial-reports` | Besides "Reports will be published here", a dated founding/status statement and a publishing schedule (when the first annual report / Form 990 is due) are shown (audit D06). | P2 | Functional | Any |
+
+### BS-04 Contact
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-BS-04-021 | BS-04.1 | Contact shows a mailing address and a support phone | None | 1. Open `/contact` | Besides the website and info@ email: a mailing address (street or PO Box, city, state, ZIP) and a donor-support phone or another named donor-support route (audit D05). | P1 | Functional | Any |
+
+### BS-05 Donation checkout
+| TC ID | Feature | Title | Preconditions | Steps | Expected Result | Priority | Type | Env |
+|---|---|---|---|---|---|---|---|---|
+| TC-BS-05-065 | BS-05.4 | Other amount accepts cents | None | 1. Open `/donate`<br>2. Type 12.34 in Other amount<br>3. Check the field's validity (what the browser does on Pay) | The field is valid (no "nearest valid values are 12 and 13" message; `step` allows 0.01) and the summary shows $12.34. 12.345 is refused or rounded with a clear message (audit D01). Observed 2026-12-26: `min=1`, no `step`, 12.34 is invalid (stepMismatch). | P1 | Validation | Any |
+| TC-BS-05-066 | BS-05.8 | Recurring terms shown before checkout | None | 1. Open `/donate`<br>2. Select Monthly, $25 (repeat for Quarterly and Annual)<br>3. Read the summary and form before Pay (do not pay) | Before Pay the donor sees: the amount per interval ("$25 / month"), that it repeats until cancelled, how to cancel, and a link to the Recurring & Refund Policy (audit D02). Observed 2026-12-26: the summary shows only "Frequency Monthly, Total $25". | P1 | Functional | Any |
+| TC-BS-05-067 | BS-05.2 | Form sends one designation | None | 1. Open `/donate`, select Zakat<br>2. Read the form data the Pay button would send (FormData of the form; do not submit) | Exactly one `cause` value is sent and it equals the selected fund (audit section 7). Observed 2026-12-26: two `cause` fields, the hidden `cause=<fund>` and the radios' `cause=on`. | P2 | Validation | Any |
+| TC-BS-05-068 | BS-05.4 | Cents amount reaches Stripe and the ledger exactly | TC-BS-05-065 fixed; Stripe live: manual only | 1. Donate $12.34 One-Time to General Fund (authorized live card)<br>2. Check Stripe Checkout, the receipt and Admin → Donations Ledger<br>3. Refund it | Checkout shows $12.34; ledger gross $12.34 (1234 cents), fee and credited amount correct; refund returns $12.34 (audit D01, section 4). | P1 | Integration | Staging |
+
 ---
 
 ## Summary
 
 | Module | Cases | P1 | P2 | P3 |
 |---|---|---|---|---|
-| BS-01 Global layout, navigation & cross-cutting | 21 | 6 | 12 | 3 |
-| BS-02 Home page | 10 | 4 | 2 | 4 |
-| BS-03 Informational pages | 23 | 12 | 8 | 3 |
-| BS-04 Contact | 20 | 7 | 9 | 4 |
-| BS-05 Donation checkout | 64 | 33 | 27 | 4 |
+| BS-01 Global layout, navigation & cross-cutting | 22 | 6 | 12 | 4 |
+| BS-02 Home page | 13 | 4 | 4 | 5 |
+| BS-03 Informational pages | 26 | 13 | 9 | 4 |
+| BS-04 Contact | 21 | 8 | 9 | 4 |
+| BS-05 Donation checkout | 68 | 36 | 28 | 4 |
 | BS-06 Policies | 11 | 1 | 7 | 3 |
 | BS-07 Barakah Assistant | 18 | 6 | 8 | 4 |
 | BS-08 SEO & custom code | 14 | 1 | 10 | 3 |
@@ -337,4 +372,4 @@ Added after a coverage review of all four portals plus a read-only re-check of p
 | TC-BS-10 Accessibility (WCAG 2.2 AA) | 16 | 0 | 9 | 7 |
 | TC-BS-11 Responsive | 8 | 1 | 3 | 4 |
 | TC-BS-12 Performance | 7 | 0 | 3 | 4 |
-| **Total** | **222** | **73** | **104** | **45** |
+| **Total** | **234** | **78** | **108** | **48** |

@@ -197,7 +197,8 @@ test.describe('Organization portal API & guards', () => {
     const bad: string[] = [];
     for (const p of ['/organization', '/organization/pending', '/organization/children', '/organization/updates', '/organization/funds', '/organization/documents', '/organization/messages', '/organization/profile']) {
       const res = await request.get(p, noRedirect);
-      if (res.status() !== 307 || (res.headers()['location'] || '') !== '/organization/login') bad.push(`${p} → ${res.status()} ${res.headers()['location']}`);
+      // Since 2026-12-26 the redirect is absolute and carries ?next=<page>; the guard is the same.
+      if (res.status() !== 307 || !/^(https?:\/\/[^/]+)?\/organization\/login(\?next=[^&]*)?$/.test(res.headers()['location'] || '')) bad.push(`${p} → ${res.status()} ${res.headers()['location']}`);
     }
     expect(bad).toEqual([]);
   });
@@ -215,8 +216,9 @@ test.describe('Organization portal API & guards', () => {
   test(...tc('TC-OP-02-023'), async ({ request }) => {
     const bad: string[] = [];
     for (const p of ['/organization/login', '/organization/register', '/organization/forgot-password', '/organization/reset-password', '/organization/children']) {
-      const h = (await request.get(p, noRedirect)).headers();
-      if (!/no-store/.test(h['cache-control'] || '')) bad.push(`${p}: Cache-Control ${h['cache-control']}`);
+      const r = await request.get(p, noRedirect); const h = r.headers();
+      // A signed-out protected page is an empty 307 to the login page: nothing to cache, so no-store is not required there.
+      if (!(r.status() >= 300 && r.status() < 400) && !/no-store/.test(h['cache-control'] || '')) bad.push(`${p}: Cache-Control ${h['cache-control']}`);
       if (!/noindex/.test(h['x-robots-tag'] || '')) bad.push(`${p}: X-Robots-Tag ${h['x-robots-tag']}`);
       if (p !== '/organization/children') {
         if (!/max-age/.test(h['strict-transport-security'] || '')) bad.push(`${p}: no HSTS`);

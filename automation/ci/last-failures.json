@@ -68,7 +68,7 @@
    "file": "weekly/payments",
    "priority": "P1",
    "severity": "High",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-AP-04-008",
@@ -79,7 +79,7 @@
    "file": "weekly/payments",
    "priority": "P1",
    "severity": "High",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-AP-04-011",
@@ -90,7 +90,7 @@
    "file": "weekly/donor-payments",
    "priority": "P1",
    "severity": "High",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-AP-04-014",
@@ -101,7 +101,7 @@
    "file": "weekly/donor-payments",
    "priority": "P1",
    "severity": "High",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-AP-04-016",
@@ -112,7 +112,7 @@
    "file": "weekly/donor-payments",
    "priority": "P2",
    "severity": "Medium",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-AP-05-019",
@@ -607,7 +607,7 @@
    "file": "weekly/donate-checkout",
    "priority": "P2",
    "severity": "Medium",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-BS-05-037",
@@ -618,7 +618,7 @@
    "file": "weekly/donate-checkout",
    "priority": "P3",
    "severity": "Low",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-BS-05-038",
@@ -937,7 +937,7 @@
    "file": "weekly/donor-payments",
    "priority": "P2",
    "severity": "Medium",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-DP-07-014",
@@ -1003,7 +1003,7 @@
    "file": "weekly/donor-payments",
    "priority": "P2",
    "severity": "Medium",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-DP-09-007",
@@ -1014,7 +1014,7 @@
    "file": "weekly/donor-payments",
    "priority": "P2",
    "severity": "Medium",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-DP-09-011",
@@ -1036,7 +1036,7 @@
    "file": "weekly/donor-payments",
    "priority": "P3",
    "severity": "Low",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-DP-11-001",
@@ -1124,7 +1124,7 @@
    "file": "weekly/donor-payments",
    "priority": "P1",
    "severity": "High",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-DP-13-005",
@@ -1157,7 +1157,7 @@
    "file": "weekly/donor-payments",
    "priority": "P2",
    "severity": "Medium",
-   "skip": null
+   "skip": "Stripe is live (production) since 2026-12-26: manual only (docs/qa/09-stripe-manual-tests.md)"
   },
   {
    "id": "TC-DP-13-010",

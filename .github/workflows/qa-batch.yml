@@ -1,28 +1,20 @@
-name: QA category (reusable)
+name: QA batch (reusable)
 
-# Runs the read-only automated tests of ONE type tag (e.g. @Functional) for ONE portal and uploads that job's report: RESULTS ONLY
-# (results.json; no screenshots, no traces since 2026-12-22, owner request). Called by qa-<portal>.yml (one job per type).
-# Every test carries exactly one type tag, so the types together cover the portal's read-only suite once.
-# skip=regression (default): slow cases, P3 cases and last report's Low-severity cases are left out (playwright.config.ts, QA_SKIP).
-# If the artifact upload fails (quota), the report is saved to the git branch qa-report-parts instead.
+# Runs ONE batch of automation/ci/batches.json (about 30 related cases; owner design 2026-12-26) and uploads its report: results only
+# (no screenshots, no traces). Called once per batch by main-push.yml (R..), qa-slow.yml (S..) and qa-payment.yml (P.., stripe: true).
+# Record-creating batches run with one worker and QA_ORG_WRITE=1 (end-of-run clean-up in src/support/global-teardown.ts) and keep their
+# carry-over files (1-hour-old email links) between runs in the Actions cache.
 on:
   workflow_call:
     inputs:
-      portal:
+      batch:
+        description: 'Batch id from automation/ci/batches.json, e.g. R07'
         type: string
         required: true
-      projects:
-        description: 'Playwright projects of this portal, e.g. "--project=donor --project=donor-portal"'
-        type: string
-        required: true
-      tag:
-        description: 'Type tag (Functional, Security, ...)'
-        type: string
-        required: true
-      skip:
-        description: 'regression = skip slow, P3 and Low-severity cases (QA_SKIP); empty = run every case of the tag'
-        type: string
-        default: regression
+      stripe:
+        description: 'Payment batches only: allow Stripe Checkout (QA_STRIPE=1). Stripe is live since 2026-12-26.'
+        type: boolean
+        default: false
 
 permissions:
   contents: write # only to save the report to the qa-report-parts branch when the artifact quota blocks the upload
@@ -30,21 +22,20 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 45 # a type group is ~15 min at most
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: automation
     env:
       CI: 'true'
-      QA_ACCOUNT_RUN: ${{ github.run_id }}${{ github.run_attempt }} # stamp of the new per-run QA donors (+alias accounts of the QA Gmail)
-      QA_PORTAL: ${{ inputs.portal }}
-      QA_SKIP: ${{ inputs.skip }} # see playwright.config.ts, automation/slow-cases.json, automation/ci/low-severity.json
+      QA_ACCOUNT_RUN: ${{ github.run_id }}${{ github.run_attempt }} # stamp of the per-run QA accounts (+aliases of the QA Gmail)
       QA_NO_SHOTS: '1' # no screenshots, no traces
+      QA_CARRY_DIR: .carry
+      QA_STRIPE: ${{ inputs.stripe && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
 
-      # Every repository secret mirrors a key in the local .env (KEY:value). Rebuild that file here so
-      # new keys need no workflow change. Values stay masked in logs; the file is deleted at the end.
+      # Every repository secret mirrors a key of the local .env (KEY:value). Values stay masked in logs; the file is deleted at the end.
       - name: Write .env from repository secrets
         working-directory: .
         env:
@@ -66,12 +57,38 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install browsers (Chromium; Firefox + WebKit for the cross-browser smoke TC-BS-01-021)
-        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Read the batch
+        id: batch
+        run: |
+          node scripts/batch-args.cjs "${{ inputs.batch }}" > "$RUNNER_TEMP/batch.env"
+          . "$RUNNER_TEMP/batch.env"
+          echo "browsers=$QA_BATCH_BROWSERS" >> "$GITHUB_OUTPUT"
+          echo "write=${QA_ORG_WRITE:-0}" >> "$GITHUB_OUTPUT"
 
-      - name: Run suite
-        id: tests
-        run: npx playwright test ${{ inputs.projects }} --grep "@${{ inputs.tag }}\b" --pass-with-no-tests
+      - name: Install browsers
+        run: npx playwright install --with-deps ${{ steps.batch.outputs.browsers }}
+
+      - name: Restore carry-over files from the previous run
+        if: steps.batch.outputs.write == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: automation/.carry
+          key: qa-carry-${{ inputs.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: qa-carry-${{ inputs.batch }}-
+
+      - name: Run the batch
+        run: |
+          mkdir -p .carry
+          . "$RUNNER_TEMP/batch.env"
+          npx playwright test $QA_BATCH_ARGS --grep "$QA_BATCH_GREP"
+
+      - name: Save carry-over files for the next run
+        if: always() && steps.batch.outputs.write == '1'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: automation/.carry
+          key: qa-carry-${{ inputs.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Job summary
         if: always()
@@ -82,11 +99,10 @@ jobs:
             const { runId } = JSON.parse(fs.readFileSync(p, "utf8"));
             const d = JSON.parse(fs.readFileSync(`reports/${runId}/results.json`, "utf8"));
             const t = d.totals;
-            const lines = [`## QA ${{ inputs.portal }} / ${{ inputs.tag }} (${runId})`, "",
-              `| Tests | Passed | Failed | Flaky | Skipped | Pass rate | Bugs |`, `|---|---|---|---|---|---|---|`,
-              `| ${t.total} | ${t.passed} | ${t.failed} | ${t.flaky} | ${t.skipped + t.notRun} | ${t.passRate}% | ${d.bugs.length} |`, ""];
+            const lines = [`## QA batch ${{ inputs.batch }} (${runId})`, "",
+              `| Tests | Passed | Failed | Pass rate | Bugs |`, `|---|---|---|---|---|`,
+              `| ${t.total} | ${t.passed} | ${t.failed} | ${t.passRate}% | ${d.bugs.length} |`, ""];
             for (const b of d.bugs) lines.push(`- **${b.bugId}** (${b.severity}, ${b.classification}): ${b.title.replace(/\|/g, "/")}`);
-            lines.push("", "The merged report is made by the last job of the QA regression run (no screenshots).");
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
           '
 
@@ -94,7 +110,6 @@ jobs:
         if: always()
         working-directory: .
         run: |
-          # The job's report = results.json per run folder. The report jobs of main-push.yml merge these parts.
           mkdir -p automation/part
           for d in automation/reports/run-*; do
             [ -f "$d/results.json" ] || continue
@@ -102,29 +117,33 @@ jobs:
           done
           echo "$(find automation/part -name results.json | wc -l) report(s) collected"
 
+      - name: Name the report
+        if: always()
+        id: name
+        run: |
+          case "${{ inputs.batch }}" in R*) g=regular;; S*) g=slow;; P*) g=payment;; *) g=other;; esac
+          echo "artifact=qa-$g-${{ inputs.batch }}-report-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
       - name: Upload the report
         if: always()
         id: upload
         uses: actions/upload-artifact@v4
         continue-on-error: true # a storage-quota problem must not hide the test result
         with:
-          name: qa-${{ inputs.portal }}-${{ inputs.tag }}-report-${{ github.run_number }}
+          name: ${{ steps.name.outputs.artifact }}
           path: automation/part/
           if-no-files-found: ignore
           retention-days: 7
 
-      # Artifact quota exhausted ("Failed to CreateArtifact: ... quota has been hit")? Keep the part on a git branch instead,
-      # so the merged report still has it.
       - name: Fallback - save the report to branch qa-report-parts
         if: always() && steps.upload.outcome == 'failure'
         working-directory: .
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN: ${{ github.run_id }} # unique per run (run_number restarts per workflow, which mixed old reports into the merge)
-        run: bash automation/scripts/ci-report-branch.sh push automation/part qa-${{ inputs.portal }}-${{ inputs.tag }}-report-${{ github.run_number }}
+          RUN: ${{ github.run_id }}
+        run: bash automation/scripts/ci-report-branch.sh push automation/part ${{ steps.name.outputs.artifact }}
 
-      # Accounts this job CREATED (new-qa-accounts/*.json) become repository secrets QA_<TAG>_EMAIL / QA_<TAG>_PASSWORD (owner request
-      # 2026-12-14). Needs the QA_SECRETS_TOKEN secret (GITHUB_TOKEN cannot write secrets); without it the files go to the artifact below.
+      # Accounts this batch CREATED become repository secrets QA_<TAG>_EMAIL / QA_<TAG>_PASSWORD (needs QA_SECRETS_TOKEN).
       - name: Save new QA accounts as repository secrets
         if: always()
         continue-on-error: true
@@ -137,7 +156,7 @@ jobs:
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: qa-new-accounts-${{ inputs.portal }}-${{ inputs.tag }}-${{ github.run_number }}
+          name: qa-new-accounts-${{ inputs.batch }}-${{ github.run_number }}
           path: automation/new-qa-accounts/
           if-no-files-found: ignore
           retention-days: 7

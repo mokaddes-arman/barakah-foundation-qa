@@ -177,13 +177,25 @@ const readIds = (f: string, pick: (j: any) => string[]) => { try { return new Se
 const slowIds = readIds('slow-cases.json', j => Object.keys(j.cases));
 const lowIds = readIds('ci/low-severity.json', j => j.ids);
 const scopeSkip = new Map(scopeCases.filter(c => c.skip).map(c => [c.id, c.skip as string]));
+// Stripe cases (ci/stripe-live.json: the listed spec files + single cases), run only by the Payment workflow (qa-payment.yml).
+const paymentIds = (() => {
+  const out = new Set<string>();
+  try {
+    const st = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'ci/stripe-live.json'), 'utf8'));
+    for (const sp of st.specs || []) { const f = path.join(testsDir, `${sp}.spec.ts`); if (fs.existsSync(f)) for (const m of stripComments(fs.readFileSync(f, 'utf8')).matchAll(TC)) out.add(m[0]); }
+    for (const id of st.cases || []) out.add(id);
+  } catch { /* no list: no payment rule */ }
+  return out;
+})();
 function skipReason(id: string, depth = 0): string | null {
   if (scopeSkip.has(id)) return scopeSkip.get(id)!;
   const dirs = [...(dirsOf.get(id) || [])];
   const only = (set: string[]) => dirs.length > 0 && dirs.every(d => set.includes(d));
   if (skipRules.has('lockout') && only(['security'])) return 'lockout check (locks QA accounts ~15 min)';
   if (skipRules.has('write') && only(['org-write', 'weekly', 'security'])) return 'record-creating flow (not in this regression)';
-  if (skipRules.has('slow') && slowIds.has(id)) return 'slow case (over 30 s)';
+  if (skipRules.has('audit') && only(['audit'])) return 'audit-report case (runs in its own workflow, qa-audit-gaps.yml)';
+  if (skipRules.has('payment') && paymentIds.has(id)) return 'payment case (Stripe is live): Payment workflow, run by hand';
+  if (skipRules.has('slow') && slowIds.has(id)) return 'slow case (over 30 s): QA slow cases workflow, run by hand';
   if (skipRules.has('p3') && loadCatalog().get(id)?.priority === 'P3') return 'P3 priority';
   if (skipRules.has('low') && lowIds.has(id)) return 'bug rated Low in the last report';
   if (depth < 3) for (const by of coversOf.get(id) || []) { const w = skipReason(by, depth + 1); if (w) return `proven by ${by}, which was skipped (${w})`; }

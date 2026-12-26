@@ -264,7 +264,7 @@ test.describe('AP-06 / OP-05 Child submission lifecycle (weekly, QA TEST PROFILE
     for (const k of KEYS) {
       const row = squash(await a.page.locator('main tbody tr', { hasText: found[k]!.sub }).first().innerText());
       rows.push(row);
-      expect.soft(row, `${k} row`).toMatch(new RegExp(`${found[k]!.sub} QA Test Organization RO-3E03AEEA 9 · ${CHILDREN[k].program} · Bangladesh .+ Waiting for review`));
+      expect.soft(row, `${k} row`).toMatch(new RegExp(`${found[k]!.sub} QA Test Organization RO-[0-9A-F]{8} 9 · ${CHILDREN[k].program} · Bangladesh .+ Waiting for review`));
     }
     evidence(rows.join(' || '));
     await a.ctx.close();

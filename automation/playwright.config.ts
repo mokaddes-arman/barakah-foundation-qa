@@ -31,6 +31,10 @@ const skipRes: RegExp[] = process.env.QA_SKIP === 'regression'
   : [];
 // QA_NO_SHOTS=1 (CI, owner request 2026-12-22): no screenshots and no traces; the reports are results only.
 const noShots = process.env.QA_NO_SHOTS === '1';
+// Stripe is LIVE since 2026-12-26 (owner): the specs in ci/stripe-live.json (payments, Checkout sessions, Stripe API) are left out of
+// every run unless QA_STRIPE=1 (only ever on a sandbox). They are tested by hand: docs/qa/09-stripe-manual-tests.md.
+const stripeLive = JSON.parse(fs.readFileSync(path.join(__dirname, 'ci', 'stripe-live.json'), 'utf8')).specs as string[];
+const stripeIgnore = process.env.QA_STRIPE === '1' ? [] : stripeLive.map(s => new RegExp(`[\\\\/]${s.replace('/', '[\\\\/]')}\\.spec\\.ts$`));
 
 export default defineConfig({
   testDir: './tests',
@@ -97,6 +101,7 @@ export default defineConfig({
       // contact submissions, chat conversations that cost AI usage).
       testDir: './tests',
       testMatch: /[\\/](org-write|weekly)[\\/].*\.spec\.ts$/,
+      testIgnore: stripeIgnore,
       dependencies: ['setup'],
       timeout: 5 * 60_000,
       retries: 0,
@@ -108,10 +113,18 @@ export default defineConfig({
     ...(process.env.QA_YEARLY === '1' ? [{
       name: 'yearly',
       testDir: './tests/yearly',
+      testIgnore: stripeIgnore,
       dependencies: ['setup'],
       timeout: 40 * 60_000,
       retries: 0,
       fullyParallel: false,
+    }] : []),
+    // Audit-report gaps (2026-12-26): read-only cases from the external audit, run by their own workflow (qa-audit-gaps.yml, every push
+    // to main) and not by the portal regression. QA_AUDIT=1 / `npm run test:audit`. No payment, no Checkout.
+    ...(process.env.QA_AUDIT === '1' ? [{
+      name: 'audit',
+      testDir: './tests/audit',
+      // No setup dependency: public pages are read logged out and the receipt case signs the QA donor in itself.
     }] : []),
     // Lockout / rate-limit checks lock QA accounts for ~15 min, so they run only on request
     // (QA_SECURITY=1, `npm run test:security`) and never alongside the regression projects.

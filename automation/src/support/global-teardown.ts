@@ -107,7 +107,7 @@ export default async function globalTeardown() {
       }
     });
     await step('public QA child restored', async () => {
-      const spId = process.env.QA_CHILD_SP_ID || 'SP-36F302C6';
+      const spId = env.opt('QA_CHILD_SP_ID') || 'SP-57D17533'; // SP-36F302C6 until the 2026-12-26 reset
       const fixed = await restoreQaChild(page, spId);
       if (fixed.length) console.log(`[teardown] QA child ${spId}: restored ${fixed.join(', ')}`);
     });

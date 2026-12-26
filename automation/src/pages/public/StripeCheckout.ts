@@ -143,6 +143,8 @@ export interface CheckoutOptions {
 }
 /** Fills /donate and clicks Pay; returns the Checkout page once Stripe has loaded (creates one unpaid ledger row). */
 export async function openCheckout(page: Page, o: CheckoutOptions): Promise<StripeCheckout> {
+  // Stripe is live since 2026-12-26 (ci/stripe-live.json): a Checkout session would be a real one. QA_STRIPE=1 only on a sandbox.
+  if (process.env.QA_STRIPE !== '1') throw new Error('Stripe is live (production) since 2026-12-26: Checkout cases are manual only (docs/qa/09-stripe-manual-tests.md). Set QA_STRIPE=1 only against a Stripe sandbox.');
   const d = new DonatePage(page); await d.open();
   await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
   if (o.cause) await d.selectCause(o.cause);

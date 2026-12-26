@@ -1,7 +1,8 @@
 name: QA report (reusable)
 
 # Merges the job reports of this run into ONE report and emails it BUGS-ONLY (no screenshots: CI takes none since 2026-12-22) to
-# BUG_REPORT_TO. Called twice by main-push.yml:
+# BUG_REPORT_TO. Called by main-push.yml (kind=regression), qa-slow.yml (kind=slow) and qa-payment.yml (kind=payment), the last two
+# scoped to their own cases (scope_file). Older kinds:
 #   kind=recheck     parts qa-lf-* only, scoped to the cases of automation/ci/last-failures.json: fixed / still failing / not re-checked / skipped
 #   kind=regression  every part of the run (last-failures + regression type jobs): the combined report. Cases left out on purpose are
 #                    listed as "Skipped on purpose" with their reason (QA_SKIP_RULES), never as failures.
@@ -17,7 +18,11 @@ on:
         type: string
         required: true
       skip_rules:
-        description: 'QA_SKIP_RULES of merge-reports.ts (lockout, write, slow, p3, low)'
+        description: 'QA_SKIP_RULES of merge-reports.ts (lockout, write, slow, payment, p3, low, audit)'
+        type: string
+        default: ''
+      scope_file:
+        description: 'Report only these cases (a JSON {cases:[{id}]} under automation/), e.g. ci/scope-slow.json'
         type: string
         default: ''
 
@@ -72,7 +77,7 @@ jobs:
       - name: Merge into one report
         env:
           QA_DOCS_DIR: ${{ github.workspace }}/docs/qa/04-test-cases
-          QA_SCOPE_FILE: ${{ inputs.kind == 'recheck' && 'ci/last-failures.json' || '' }}
+          QA_SCOPE_FILE: ${{ inputs.scope_file || (inputs.kind == 'recheck' && 'ci/last-failures.json') || '' }}
           QA_SKIP_RULES: ${{ inputs.skip_rules }}
           QA_RUN_ID: qa-${{ inputs.kind }}-${{ github.run_number }}
         run: npm run report:merge -- parts report-out -
@@ -111,6 +116,7 @@ jobs:
         continue-on-error: true
         env:
           REPORT_KIND: ${{ inputs.kind }}
+          SUBJECT_PREFIX: ${{ inputs.kind == 'slow' && '[Slow cases] ' || inputs.kind == 'payment' && '[Payment] ' || '' }}
           BUG_REPORT_TO: ${{ vars.BUG_REPORT_TO || 'liton@globalsoftel.com' }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}

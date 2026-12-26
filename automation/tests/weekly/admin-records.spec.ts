@@ -27,7 +27,7 @@ const ORG = `QA Adm ${STAMP}`;
 /** Unique per execution: a rerun with the same stamp must still change the field (and be audited). */
 const EXEC = String(Date.now()).slice(-6);
 const REG2 = `QA-REG2-${SHORT}-${EXEC}`;
-const QA_CHILD = 'SP-36F302C6';
+const QA_CHILD = env.opt('QA_CHILD_SP_ID') || 'SP-57D17533'; // SP-36F302C6 until the 2026-12-26 database reset
 const FORBIDDEN = /SP-62D428DF|RO-480641A1/;
 const XSS = `<script>window.__qaxss=1</script><img src=x onerror="window.__qaxss=2">`;
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });

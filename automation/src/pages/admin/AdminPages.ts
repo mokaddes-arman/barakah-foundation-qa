@@ -224,7 +224,7 @@ export class DistributionsPage extends AdminPage {
     return v;
   }
   /**
-   * Fills the form (nothing is submitted). `org` and `fund` are label starts, e.g. "QA Test Organization (RO-3E03AEEA)",
+   * Fills the form (nothing is submitted). `org` and `fund` are label starts, e.g. "QA Test Organization (RO-B7AC73A0)",
    * "Education". Schedule F fields are optional.
    */
   async fill(v: { org: string; fund: string; amount: string; purpose: string; issuedOn: string; method: string;

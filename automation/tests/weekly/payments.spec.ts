@@ -424,8 +424,8 @@ test.describe('BS-05 / AP-04 / AP-05 Sandbox payments with Stripe test cards', (
 test.describe('BS-03 Sponsor a specific child (Checkout opened, never paid)', () => {
   // Paying would start a real sponsorship of the public QA child (its status would change), so this stops at Checkout
   // and checks the child preference on Checkout and on the admin gift record.
-  test(...tc('TC-BS-03-011', `public QA child ${process.env.QA_CHILD_SP_ID || 'SP-36F302C6'}: list card → profile → Sponsor Monthly → Checkout (not paid); admin gift record carries the child`), async ({ page, browser }) => {
-    const sp = process.env.QA_CHILD_SP_ID || 'SP-36F302C6';
+  test(...tc('TC-BS-03-011', `public QA child ${env.opt('QA_CHILD_SP_ID') || 'SP-57D17533'}: list card → profile → Sponsor Monthly → Checkout (not paid); admin gift record carries the child`), async ({ page, browser }) => {
+    const sp = env.opt('QA_CHILD_SP_ID') || 'SP-57D17533';
     await page.goto('/sponsor-a-child'); await page.waitForLoadState('load');
     const card = page.locator('main a[href*="' + sp + '"]').first();
     await expect(card, `${sp} listed with a link`).toBeVisible();

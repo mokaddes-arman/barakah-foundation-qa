@@ -31,7 +31,7 @@ const STATE = path.join(os.tmpdir(), `barakah-donor-payments-${RUN}.json`);
 const CARD = { ok: '4242424242424242', decline: '4000000000000002', refundFails: '4000000000005126' };
 const PAID = /^(Sent|Completed|Confirmed|Paid|Succeeded|Settled)$/i;
 const KEEP = 'DN-42362';
-const QA_CHILD = process.env.QA_CHILD_SP_ID || 'SP-36F302C6';
+const QA_CHILD = env.opt('QA_CHILD_SP_ID') || 'SP-57D17533';
 
 // pis: Stripe PaymentIntents of extra charges (renewals billed with stripe.billNow) that the site did not record, so the
 // ledger can't refund them: the test (or teardown) refunds them in Stripe.

@@ -220,7 +220,7 @@ test.describe('Donor portal writes (QA donor, restored)', () => {
       expect(await d.page.locator('input[name=phone]').inputValue()).toBe(probe.phone);
       expect(await d.page.locator('textarea[name=mailingAddress]').inputValue(), 'markup kept as plain text').toBe(probe.address);
       await go(a.page, '/admin/donors');
-      await go(a.page, (await a.page.locator('main tr', { hasText: 'D-35390' }).getByRole('link', { name: 'View' }).first().getAttribute('href'))!);
+      await go(a.page, (await a.page.locator('main tr', { hasText: env.DONOR_EMAIL }).getByRole('link', { name: 'View' }).first().getAttribute('href'))!);
       expect((await a.page.locator('main').innerText()), 'phone shown to staff').toContain('+1 555 0100');
       // TC-DP-12-007: empty name refused, nothing saved.
       await go(d.page, '/portal/account');

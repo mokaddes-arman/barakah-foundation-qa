@@ -304,7 +304,7 @@ test.describe('OP-05 Child profiles (Org A, never approved)', () => {
     await page.context().close();
     const a = await admin(browser);
     if (await findSubmission(a.page, `${MARK} forged-org`)) {
-      expect(await a.page.locator('main').innerText(), 'attached to Org B').toMatch(/From QA Test Organization \(RO-3E03AEEA\)/);
+      expect(await a.page.locator('main').innerText(), 'attached to Org B').toMatch(/From QA Test Organization \(RO-[0-9A-F]{8}\)/);
     }
     await a.ctx.close();
   });

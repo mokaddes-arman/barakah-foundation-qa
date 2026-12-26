@@ -36,9 +36,10 @@ const PRIVATE_NAME = `QA Sponsor Private ${STAMP}`;
 const UPDATE = `QA TEST update ${MARK} ${WMARK} sponsor-visibility check (not real progress).`;
 const SPONSOR_MSG = `QA message to sponsor ${STAMP} (automated test).`;
 const FORBIDDEN = /SP-62D428DF|SUB-7CF2500B|RO-480641A1|SP-36F302C6/;
-const QA_DONOR = 'D-35390';
-const GUEST_DONOR = 'D-46680';
-const ZAKAT_DONOR = 'D-54755'; // QA Weekly Pay (QA alias): Zakat gifts only pending or refunded
+// Row text the donors list is searched by. The 2026-12-26 database reset replaced D-35390 / D-46680 / D-54755.
+const QA_DONOR = env.opt('DONOR_ID') || 'D-66185';
+const GUEST_DONOR = env.opt('QA_DONOR_B_EMAIL') || 'D-66185'; // a QA donor with no login use in this spec
+const ZAKAT_DONOR = env.opt('QA_ZAKAT_PENDING_DONOR') || ''; // a donor with only pending/refunded Zakat gifts: none since the reset (Stripe live)
 const evidence = (description: string) => test.info().annotations.push({ type: 'evidence', description });
 const squash = (s: string) => s.replace(/\s+/g, ' ');
 const mask = (s: string) => squash(s).replace(/[\w.+-]+@[\w.-]+/g, '<email>');
@@ -298,8 +299,9 @@ test.describe('AP-03 / DP-13 Enhanced access and the admin override (QA donors, 
   test(...tc('TC-AP-03-008', 'QA donor D-35390 (completed Zakat gift) flagged in the detail; QA Weekly Pay D-54755 (only pending/refunded Zakat gifts) must not be; list and detail agree for both; child-sponsor half: evidence in TC-OP-06-004', ['TC-AP-03-011']), async ({ browser }) => {
     const a = await admin(browser);
     const seen: string[] = [];
-    for (const id of [ZAKAT_DONOR, QA_DONOR]) {
+    for (const id of [ZAKAT_DONOR, QA_DONOR].filter(Boolean)) {
       const { row, href } = await donorHref(a.page, id);
+      if (id === QA_DONOR) failIf(!/Yes|Enhanced/.test(row) && !/\$[1-9]/.test(row), 'QA donor has no completed gift since the 2026-12-26 reset (Stripe live: a manual $1 Zakat gift is needed)');
       await a.page.goto(href); await settle(a.page);
       await expect.poll(async () => /DN-[0-9A-F]{4,8}/.test(await a.page.locator('main').innerText()), { timeout: 30_000 }).toBe(true); // donations stream in
       const detail = mask(await a.page.locator('main').innerText());

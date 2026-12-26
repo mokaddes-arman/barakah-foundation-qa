@@ -15,7 +15,7 @@ import { failIf } from '../../src/utils/blocked';
 /**
  * WEEKLY cross-panel edge flows on QA Org A (owner decisions 2026-12-07 / 2026-12-09).
  * Safety rules:
- *  - ONE real distribution per run: $0.01 from the Zakat fund to QA Test Organization (RO-3E03AEEA) only, paid from the
+ *  - ONE real distribution per run: $0.01 from the Zakat fund to QA Test Organization (ORG_A_REF) only, paid from the
  *    QA float (src/data/float.ts). Distributions cannot be deleted, so it stays in the list for good.
  *  - QA Org A's Zakat eligibility is switched on only for the moment the distribution is recorded and is put back to
  *    its original value in `finally`. Its due-diligence status is Suspended for under a minute (TC-OP-07-010) and put

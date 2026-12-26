@@ -244,7 +244,7 @@ test.describe('AP-13 Users & Roles (temporary users, deleted at the end)', () =>
       await f.getByRole('button', { name: 'Save role' }).click();
       // Wait until the change is stored before signing the Finance user in.
       await expect.poll(async () => { await users.open(); return (await users.main.locator('tr', { hasText: 'Finance' }).first().innerText()).replace(/\s+/g, ' '); },
-        { timeout: 30_000, intervals: [2000] }).toMatch(/6 · Overview, Donations ledger/);
+        { timeout: 30_000, intervals: [2000] }).toMatch(/\d+ · Overview, Donations ledger/); // count left open: since 2026-12-26 the default also has Reporting
       const { context, admin: s } = await adminSession(browser, env.get('QA_ROLE_FINANCE_USER'), env.QA_ROLE_PASSWORD);
       await s.page.goto('/admin');
       const labels = (await s.sidebarLinks()).map(([l]) => l);
@@ -268,7 +268,7 @@ test.describe('AP-13 Users & Roles (temporary users, deleted at the end)', () =>
     await a.page.waitForTimeout(2000);
     await users.open();
     const row = (await users.main.locator('tr', { hasText: 'Finance' }).first().innerText()).replace(/\s+/g, ' ');
-    expect(row).toMatch(/7 · Overview, Donors, Donations ledger, Fund accounting, Contact, Support inbox, Audit trail/);
+    expect(row).toMatch(/\d+ · Overview, Donors, Donations ledger, Fund accounting, Contact, Support inbox, (Reporting, )?Audit trail/);
     await a.ctx.close();
   });
 
